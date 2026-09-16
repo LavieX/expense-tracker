@@ -24,6 +24,7 @@ from expense_tracker.models import (
     LearnResult,
     MerchantRule,
     PipelineResult,
+    SheetsConfig,
     StageResult,
     Transaction,
 )
@@ -841,3 +842,343 @@ class TestMonthValidation:
             _validate_month("2026-00")
         with pytest.raises(BadParameter):
             _validate_month("2026-13")
+
+
+# ===========================================================================
+# expense update
+# ===========================================================================
+
+_UPDATE_COLUMNS = [
+    "transaction_id",
+    "date",
+    "month",
+    "merchant",
+    "description",
+    "amount",
+    "institution",
+    "account",
+    "category",
+    "subcategory",
+    "is_return",
+    "is_recurring",
+    "split_from",
+    "source",
+]
+
+
+def _sheet_values(rows: list[dict]) -> list[list[str]]:
+    values = [list(_UPDATE_COLUMNS)]
+    for row in rows:
+        values.append([str(row.get(col, "")) for col in _UPDATE_COLUMNS])
+    return values
+
+
+class _FakeWorksheet:
+    def __init__(self, values: list[list[str]]) -> None:
+        self.values = [list(r) for r in values]
+        self.write_calls = 0
+
+    def get_all_values(self) -> list[list[str]]:
+        return [list(r) for r in self.values]
+
+    def batch_update(self, data, value_input_option=None) -> dict:
+        self.write_calls += 1
+        for item in data:
+            a1 = item["range"]
+            letters = "".join(ch for ch in a1 if ch.isalpha())
+            row_number = int("".join(ch for ch in a1 if ch.isdigit()))
+            column = 0
+            for ch in letters.upper():
+                column = column * 26 + (ord(ch) - ord("A") + 1)
+            self.values[row_number - 1][column - 1] = item["values"][0][0]
+        return {"responses": []}
+
+
+def _update_app_config() -> AppConfig:
+    config = _make_app_config()
+    config.sheets = SheetsConfig(
+        credentials_file="creds.json",
+        spreadsheet_id="sheet-id",
+        worksheet_name="Raw Data",
+    )
+    return config
+
+
+def _update_categories() -> list[dict]:
+    return [
+        {"name": "Shopping", "subcategories": ["Electronics"]},
+        {"name": "Personal Care", "subcategories": ["Cosmetics"]},
+    ]
+
+
+class TestUpdateCommand:
+    """Tests for the `expense update` row-level patcher."""
+
+    def test_requires_selector(self, runner: CliRunner) -> None:
+        result = runner.invoke(
+            cli, ["update", "--month", "2026-06", "--category", "Shopping"]
+        )
+        assert result.exit_code != 0
+        assert "at least one" in result.output
+
+    def test_requires_a_field(self, runner: CliRunner) -> None:
+        result = runner.invoke(
+            cli, ["update", "--month", "2026-06", "--transaction-id", "abc"]
+        )
+        assert result.exit_code != 0
+        assert "no fields to update" in result.output
+
+    def test_local_only_and_sheet_only_conflict(self, runner: CliRunner) -> None:
+        result = runner.invoke(
+            cli,
+            [
+                "update", "--month", "2026-06", "--transaction-id", "abc",
+                "--category", "Shopping", "--local-only", "--sheet-only",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "mutually exclusive" in result.output
+
+    def test_row_requires_sheet(self, runner: CliRunner) -> None:
+        result = runner.invoke(
+            cli,
+            [
+                "update", "--month", "2026-06", "--row", "2",
+                "--category", "Shopping", "--local-only",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "--row requires the sheet" in result.output
+
+    def test_unknown_category_rejected(self, runner: CliRunner) -> None:
+        result = runner.invoke(
+            cli,
+            [
+                "update", "--month", "2026-06", "--transaction-id", "abc",
+                "--category", "Nonsense",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "unknown category" in result.output
+
+    @patch("expense_tracker.config.load_categories")
+    @patch("expense_tracker.config.load_config")
+    def test_invalid_subcategory_rejected(
+        self,
+        mock_config: MagicMock,
+        mock_categories: MagicMock,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch,
+    ) -> None:
+        mock_config.return_value = _update_app_config()
+        mock_categories.return_value = _update_categories()
+
+        result = runner.invoke(
+            cli,
+            [
+                "update", "--month", "2026-06", "--transaction-id", "abc",
+                "--category", "Shopping", "--subcategory", "Cosmetics",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "not a subcategory" in result.output
+
+    @patch("expense_tracker.sheets._get_worksheet")
+    @patch("expense_tracker.sheets._authenticate")
+    @patch("expense_tracker.config.load_categories")
+    @patch("expense_tracker.config.load_config")
+    def test_sheet_and_csv_update(
+        self,
+        mock_config: MagicMock,
+        mock_categories: MagicMock,
+        mock_auth: MagicMock,
+        mock_get_ws: MagicMock,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch,
+    ) -> None:
+        project = tmp_path / "project"
+        (project / "output").mkdir(parents=True)
+        config = _update_app_config()
+        config.output_dir = "output"
+        mock_config.return_value = config
+        mock_categories.return_value = _update_categories()
+
+        csv_rows = [
+            {
+                "transaction_id": "abc123456789",
+                "date": "2026-06-15",
+                "month": "2026-06",
+                "merchant": "AMAZON MKTPLACE",
+                "description": "AMZN order",
+                "amount": "-42.00",
+                "institution": "chase",
+                "account": "Chase Credit Card",
+                "category": "Uncategorized",
+                "subcategory": "",
+                "is_return": "False",
+                "is_recurring": "False",
+                "split_from": "",
+                "source": "Amazon",
+            }
+        ]
+        _write_csv(project / "output" / "2026-06.csv", csv_rows)
+
+        worksheet = _FakeWorksheet(
+            _sheet_values(
+                [
+                    {
+                        "transaction_id": "abc123456789",
+                        "date": "2026-06-15",
+                        "month": "2026-06",
+                        "merchant": "AMAZON MKTPLACE",
+                        "description": "AMZN order",
+                        "amount": "-42.00",
+                        "institution": "chase",
+                        "account": "Chase Credit Card",
+                        "category": "Uncategorized",
+                        "subcategory": "",
+                        "is_return": "FALSE",
+                        "is_recurring": "FALSE",
+                        "split_from": "",
+                        "source": "Amazon",
+                    }
+                ]
+            )
+        )
+        mock_auth.return_value = MagicMock()
+        mock_get_ws.return_value = worksheet
+        monkeypatch.chdir(project)
+
+        result = runner.invoke(
+            cli,
+            [
+                "update", "--month", "2026-06", "--transaction-id", "abc123456789",
+                "--category", "Personal Care", "--subcategory", "Cosmetics",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert worksheet.write_calls == 1
+        category_col = _UPDATE_COLUMNS.index("category")
+        subcategory_col = _UPDATE_COLUMNS.index("subcategory")
+        assert worksheet.values[1][category_col] == "Personal Care"
+        assert worksheet.values[1][subcategory_col] == "Cosmetics"
+
+        updated_csv = list(csv.DictReader((project / "output" / "2026-06.csv").open()))
+        assert updated_csv[0]["category"] == "Personal Care"
+        assert updated_csv[0]["subcategory"] == "Cosmetics"
+
+    @patch("expense_tracker.sheets._get_worksheet")
+    @patch("expense_tracker.sheets._authenticate")
+    @patch("expense_tracker.config.load_categories")
+    @patch("expense_tracker.config.load_config")
+    def test_dry_run_writes_nothing(
+        self,
+        mock_config: MagicMock,
+        mock_categories: MagicMock,
+        mock_auth: MagicMock,
+        mock_get_ws: MagicMock,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch,
+    ) -> None:
+        project = tmp_path / "project"
+        (project / "output").mkdir(parents=True)
+        config = _update_app_config()
+        config.output_dir = "output"
+        mock_config.return_value = config
+        mock_categories.return_value = _update_categories()
+
+        csv_rows = [
+            {
+                "transaction_id": "abc123456789",
+                "date": "2026-06-15",
+                "month": "2026-06",
+                "merchant": "AMAZON MKTPLACE",
+                "description": "AMZN order",
+                "amount": "-42.00",
+                "institution": "chase",
+                "account": "Chase Credit Card",
+                "category": "Uncategorized",
+                "subcategory": "",
+                "is_return": "False",
+                "is_recurring": "False",
+                "split_from": "",
+                "source": "Amazon",
+            }
+        ]
+        _write_csv(project / "output" / "2026-06.csv", csv_rows)
+        before = (project / "output" / "2026-06.csv").read_text(encoding="utf-8")
+
+        worksheet = _FakeWorksheet(_sheet_values(csv_rows))
+        mock_auth.return_value = MagicMock()
+        mock_get_ws.return_value = worksheet
+        monkeypatch.chdir(project)
+
+        result = runner.invoke(
+            cli,
+            [
+                "update", "--month", "2026-06", "--transaction-id", "abc123456789",
+                "--category", "Personal Care", "--subcategory", "Cosmetics",
+                "--dry-run",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert worksheet.write_calls == 0
+        assert (project / "output" / "2026-06.csv").read_text(encoding="utf-8") == before
+
+    @patch("expense_tracker.config.load_categories")
+    @patch("expense_tracker.config.load_config")
+    def test_local_only_updates_csv(
+        self,
+        mock_config: MagicMock,
+        mock_categories: MagicMock,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch,
+    ) -> None:
+        project = tmp_path / "project"
+        (project / "output").mkdir(parents=True)
+        config = _update_app_config()
+        config.output_dir = "output"
+        mock_config.return_value = config
+        mock_categories.return_value = _update_categories()
+
+        csv_rows = [
+            {
+                "transaction_id": "abc123456789",
+                "date": "2026-06-15",
+                "month": "2026-06",
+                "merchant": "AMAZON MKTPLACE",
+                "description": "AMZN order",
+                "amount": "-42.00",
+                "institution": "chase",
+                "account": "Chase Credit Card",
+                "category": "Uncategorized",
+                "subcategory": "",
+                "is_return": "False",
+                "is_recurring": "False",
+                "split_from": "",
+                "source": "Amazon",
+            }
+        ]
+        _write_csv(project / "output" / "2026-06.csv", csv_rows)
+        monkeypatch.chdir(project)
+
+        result = runner.invoke(
+            cli,
+            [
+                "update", "--month", "2026-06", "--transaction-id", "abc123456789",
+                "--category", "Personal Care", "--subcategory", "Cosmetics",
+                "--local-only",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "1 updated" in result.output
+        rows = list(csv.DictReader((project / "output" / "2026-06.csv").open()))
+        assert rows[0]["category"] == "Personal Care"
+        assert rows[0]["subcategory"] == "Cosmetics"

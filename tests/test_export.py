@@ -14,7 +14,9 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from expense_tracker.export import CSV_COLUMNS, export, print_summary
+import pytest
+
+from expense_tracker.export import CSV_COLUMNS, export, patch_csv_rows, print_summary
 from expense_tracker.models import (
     PipelineResult,
     Transaction,
@@ -672,3 +674,61 @@ class TestPrintSummary:
         transport_pos = output.index("Transportation:")
         entertain_pos = output.index("Entertainment:")
         assert food_pos < transport_pos < entertain_pos
+
+
+# ---------------------------------------------------------------------------
+# patch_csv_rows
+# ---------------------------------------------------------------------------
+
+
+def _read_rows(csv_path: Path) -> list[dict]:
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+class TestPatchCsvRows:
+    """Tests for in-place row patching of a monthly output CSV."""
+
+    def test_patches_only_targeted_row(self, tmp_path: Path) -> None:
+        txns = [_make_txn(row_ordinal=0), _make_txn(row_ordinal=1)]
+        path = export(txns, tmp_path, "2026-01")
+        target = txns[1].transaction_id
+
+        updated = patch_csv_rows(
+            path,
+            {target: {"category": "Personal Care", "subcategory": "Cosmetics"}},
+        )
+
+        assert updated == 1
+        rows = {r["transaction_id"]: r for r in _read_rows(path)}
+        assert rows[target]["category"] == "Personal Care"
+        assert rows[target]["subcategory"] == "Cosmetics"
+        assert rows[txns[0].transaction_id]["category"] == "Uncategorized"
+
+    def test_boolean_patch_uses_export_format(self, tmp_path: Path) -> None:
+        txn = _make_txn()
+        path = export([txn], tmp_path, "2026-01")
+
+        patch_csv_rows(path, {txn.transaction_id: {"is_recurring": True}})
+
+        row = _read_rows(path)[0]
+        assert row["is_recurring"] == "True"
+
+    def test_unknown_column_raises(self, tmp_path: Path) -> None:
+        txn = _make_txn()
+        path = export([txn], tmp_path, "2026-01")
+
+        with pytest.raises(ValueError, match="Unknown CSV column"):
+            patch_csv_rows(path, {txn.transaction_id: {"nope": "x"}})
+
+    def test_missing_file_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError):
+            patch_csv_rows(tmp_path / "missing.csv", {"abc": {"category": "x"}})
+
+    def test_unknown_transaction_id_is_a_no_op(self, tmp_path: Path) -> None:
+        txn = _make_txn()
+        path = export([txn], tmp_path, "2026-01")
+        before = path.read_text(encoding="utf-8")
+
+        assert patch_csv_rows(path, {"does-not-exist": {"category": "x"}}) == 0
+        assert path.read_text(encoding="utf-8") == before

@@ -12,7 +12,9 @@ This module implements Stage 6 of the pipeline:
 from __future__ import annotations
 
 import csv
+import os
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 
@@ -97,6 +99,66 @@ def export(
             )
 
     return output_path
+
+
+def patch_csv_rows(
+    csv_path: str | Path,
+    patches: Mapping[str, Mapping[str, object]],
+) -> int:
+    """Patch rows of a monthly CSV in place, keyed by transaction ID.
+
+    Used by ``expense update`` to keep the local ``output/YYYY-MM.csv`` in
+    sync with a row-level Google Sheets edit, so a later
+    ``expense push --month`` does not revert it.
+
+    Values are stringified the same way as :func:`export` (booleans become
+    ``"True"``/``"False"``).  The write is atomic: a temporary file is
+    swapped in only after the whole CSV has been rewritten.
+
+    Args:
+        csv_path: Path to the monthly CSV file.
+        patches: ``{transaction_id: {column: new_value}}``.
+
+    Returns:
+        The number of rows that were updated.
+
+    Raises:
+        FileNotFoundError: If *csv_path* does not exist.
+        ValueError: If a patch references an unknown column.
+    """
+    csv_path = Path(csv_path)
+    if not csv_path.exists():
+        raise FileNotFoundError(f"Output CSV not found: {csv_path}")
+
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        rows = list(reader)
+        fieldnames = reader.fieldnames or list(CSV_COLUMNS)
+
+    known_columns = set(fieldnames)
+    for columns in patches.values():
+        unknown = set(columns) - known_columns
+        if unknown:
+            raise ValueError(f"Unknown CSV column(s): {', '.join(sorted(unknown))}")
+
+    updated = 0
+    for row in rows:
+        columns = patches.get(row.get("transaction_id", ""))
+        if not columns:
+            continue
+        for column, value in columns.items():
+            row[column] = str(value)
+        updated += 1
+
+    tmp_path = csv_path.with_suffix(csv_path.suffix + ".tmp")
+    with open(tmp_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({name: row.get(name, "") for name in fieldnames})
+    os.replace(tmp_path, csv_path)
+
+    return updated
 
 
 # ---------------------------------------------------------------------------

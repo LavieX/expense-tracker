@@ -9,6 +9,8 @@ When pushing all months (--all), the sheet is cleared and rewritten.
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from expense_tracker.models import SheetsConfig, Transaction
@@ -201,3 +203,221 @@ def _upsert_month(
         month, removed_count, len(new_rows), len(all_data),
     )
     return len(new_rows)
+
+
+# ---------------------------------------------------------------------------
+# Row-level updates
+# ---------------------------------------------------------------------------
+
+# Columns ``expense update`` is allowed to patch.  ``transaction_id``,
+# ``date``, ``month``, and ``amount`` are intentionally excluded: changing
+# them would break the identity of the row.
+PATCHABLE_COLUMNS: tuple[str, ...] = (
+    "merchant",
+    "description",
+    "category",
+    "subcategory",
+    "is_return",
+    "is_recurring",
+    "source",
+)
+
+
+def row_to_dict(header: list[str], row: list[str]) -> dict[str, str]:
+    """Map a sheet row to a ``{column: value}`` dict.
+
+    Missing trailing cells are reported as empty strings so callers never
+    have to bounds-check the (ragged) rows returned by the Sheets API.
+    """
+    return {col: (row[i] if i < len(row) else "") for i, col in enumerate(header)}
+
+
+def _format_patch_value(column: str, value: object) -> str:
+    """Render a patched value the way the sheet stores it."""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    return str(value)
+
+
+def _month_matches(cell: str, month: str) -> bool:
+    """Return True if a sheet month cell refers to *month* (``YYYY-MM``).
+
+    Google Sheets stores ``month`` values as dates when written with
+    ``USER_ENTERED``, so a cell may render as ``2025-1`` instead of
+    ``2025-01``.  Both forms are accepted.
+    """
+    cell = cell.strip()
+    if cell == month:
+        return True
+    match = re.fullmatch(r"(\d{4})-(\d{1,2})", cell)
+    if match is None:
+        return False
+    return f"{match.group(1)}-{int(match.group(2)):02d}" == month
+
+
+def resolve_row_indexes(
+    header: list[str],
+    rows: list[list[str]],
+    *,
+    transaction_ids: Sequence[str] = (),
+    row_numbers: Sequence[int] = (),
+) -> tuple[list[int], list[str], list[int]]:
+    """Resolve selectors to 0-based indexes into *rows*.
+
+    Args:
+        header: Sheet header row.
+        rows: Data rows (header excluded).
+        transaction_ids: Transaction IDs to locate.
+        row_numbers: Absolute spreadsheet row numbers (header is row 1).
+
+    Returns:
+        A ``(indexes, missing_transaction_ids, invalid_row_numbers)`` tuple.
+        ``indexes`` preserves selector order and never contains duplicates.
+    """
+    tid_col = header.index("transaction_id") if "transaction_id" in header else None
+
+    indexes: list[int] = []
+    seen: set[int] = set()
+    missing: list[str] = []
+
+    for tid in transaction_ids:
+        found = None
+        if tid_col is not None:
+            for i, row in enumerate(rows):
+                if len(row) > tid_col and row[tid_col] == tid:
+                    found = i
+                    break
+        if found is None:
+            missing.append(tid)
+        elif found not in seen:
+            indexes.append(found)
+            seen.add(found)
+
+    invalid: list[int] = []
+    for row_number in row_numbers:
+        index = row_number - 2  # header occupies sheet row 1
+        if index < 0 or index >= len(rows):
+            invalid.append(row_number)
+        elif index not in seen:
+            indexes.append(index)
+            seen.add(index)
+
+    return indexes, missing, invalid
+
+
+def compute_patch(
+    header: list[str],
+    row: list[str],
+    patch: Mapping[str, object],
+) -> dict[str, tuple[str, str]]:
+    """Return ``{column: (old, new)}`` for columns whose value actually changes.
+
+    Raises:
+        ValueError: If *patch* contains a column not present in *header*.
+    """
+    current = row_to_dict(header, row)
+    changes: dict[str, tuple[str, str]] = {}
+    for column, new_value in patch.items():
+        if column not in header:
+            raise ValueError(f"Column not present in sheet: {column!r}")
+        new_display = _format_patch_value(column, new_value)
+        old_display = current.get(column, "")
+        if old_display != new_display:
+            changes[column] = (old_display, new_display)
+    return changes
+
+
+def update_sheet_rows(
+    worksheet,
+    *,
+    patch: Mapping[str, object],
+    month: str | None = None,
+    transaction_ids: Sequence[str] = (),
+    row_numbers: Sequence[int] = (),
+    dry_run: bool = False,
+) -> list[dict]:
+    """Patch specific rows in place, leaving every other row untouched.
+
+    Validation happens before any write, so a bad selector never results in
+    a partially-applied update.
+
+    Args:
+        worksheet: A gspread worksheet.
+        patch: ``{column: new_value}`` fields to apply.
+        month: When set, targeted rows must belong to this ``YYYY-MM``.
+        transaction_ids: Rows to update, selected by transaction ID.
+        row_numbers: Rows to update, selected by absolute sheet row number.
+        dry_run: When True, compute changes without writing.
+
+    Returns:
+        One record per targeted row: ``{"sheet_row", "transaction_id",
+        "changes"}`` where ``changes`` maps column to ``(old, new)``.
+
+    Raises:
+        ValueError: For an empty sheet, an unknown patch column, or a row
+            whose month does not match *month*.
+        KeyError: If a transaction ID cannot be found in the sheet.
+        IndexError: If a row number is out of range.
+    """
+    from gspread.utils import rowcol_to_a1
+
+    values = worksheet.get_all_values()
+    if not values:
+        raise ValueError("Worksheet is empty; nothing to update.")
+
+    header = values[0]
+    rows = values[1:]
+    for column in patch:
+        if column not in PATCHABLE_COLUMNS:
+            raise ValueError(f"Column is not patchable: {column!r}")
+        if column not in header:
+            raise ValueError(f"Column not present in sheet: {column!r}")
+
+    indexes, missing, invalid = resolve_row_indexes(
+        header,
+        rows,
+        transaction_ids=transaction_ids,
+        row_numbers=row_numbers,
+    )
+    if missing:
+        raise KeyError(f"Transaction ID(s) not found in sheet: {', '.join(missing)}")
+    if invalid:
+        raise IndexError(
+            f"Row number(s) out of range: {', '.join(str(r) for r in invalid)}"
+        )
+
+    tid_col = header.index("transaction_id") if "transaction_id" in header else None
+    month_col = header.index("month") if "month" in header else None
+
+    records: list[dict] = []
+    cell_updates: list[tuple[int, int, str]] = []
+    for index in indexes:
+        row = rows[index]
+        if month is not None and month_col is not None:
+            cell_month = row[month_col] if len(row) > month_col else ""
+            if cell_month and not _month_matches(cell_month, month):
+                raise ValueError(
+                    f"Sheet row {index + 2} belongs to {cell_month!r}, not {month!r}"
+                )
+        changes = compute_patch(header, row, patch)
+        transaction_id = ""
+        if tid_col is not None and len(row) > tid_col:
+            transaction_id = row[tid_col]
+        records.append(
+            {
+                "sheet_row": index + 2,
+                "transaction_id": transaction_id,
+                "changes": changes,
+            }
+        )
+        for column, (_old, new) in changes.items():
+            cell_updates.append((index + 2, header.index(column) + 1, new))
+
+    if not dry_run and cell_updates:
+        body = [
+            {"range": rowcol_to_a1(r, c), "values": [[v]]}
+            for r, c, v in cell_updates
+        ]
+        worksheet.batch_update(body, value_input_option="RAW")
+
+    return records

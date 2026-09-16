@@ -680,6 +680,265 @@ def push(month: str | None, push_all: bool, verbose: bool) -> None:
     click.echo()
 
 
+def _validate_category_choice(
+    category: object,
+    subcategory: object,
+    categories: list[dict],
+) -> tuple[bool, str]:
+    """Validate a category/subcategory pair against the taxonomy.
+
+    Returns ``(ok, message)``; *message* is empty when *ok* is True.
+    """
+    cat_map = {c["name"]: list(c.get("subcategories", [])) for c in categories}
+    if category is not None and category not in cat_map and category != "Uncategorized":
+        valid = ", ".join(sorted(cat_map))
+        return False, f"unknown category {category!r}. Valid categories: {valid}"
+    if subcategory in (None, ""):
+        return True, ""
+    if category is not None and category in cat_map:
+        subs = cat_map[category]
+        if subcategory not in subs:
+            valid = ", ".join(subs) if subs else "(none)"
+            return False, (
+                f"{subcategory!r} is not a subcategory of {category!r}. Valid: {valid}"
+            )
+        return True, ""
+    valid_subs = sorted({s for subs in cat_map.values() for s in subs})
+    if subcategory not in valid_subs:
+        return False, f"unknown subcategory {subcategory!r}"
+    return True, ""
+
+
+@cli.command()
+@click.option("--month", required=True, help="Target month in YYYY-MM format.")
+@click.option(
+    "--transaction-id",
+    "transaction_ids",
+    multiple=True,
+    help="Transaction ID of the row to update (repeatable).",
+)
+@click.option(
+    "--row",
+    "row_numbers",
+    multiple=True,
+    type=int,
+    help="Absolute sheet row number to update (repeatable; header is row 1).",
+)
+@click.option("--category", default=None, help="New top-level category.")
+@click.option("--subcategory", default=None, help="New subcategory.")
+@click.option("--merchant", default=None, help="New merchant value.")
+@click.option("--description", default=None, help="New description value.")
+@click.option("--source", default=None, help="New retailer source tag, e.g. Amazon.")
+@click.option(
+    "--recurring/--no-recurring",
+    "is_recurring",
+    default=None,
+    help="Set or clear the recurring flag.",
+)
+@click.option(
+    "--dry-run", is_flag=True, default=False, help="Preview changes without writing anything."
+)
+@click.option(
+    "--local-only", is_flag=True, default=False,
+    help="Update only output/YYYY-MM.csv (skip Google Sheets).",
+)
+@click.option(
+    "--sheet-only", is_flag=True, default=False,
+    help="Update only Google Sheets (skip the local CSV).",
+)
+@click.option("--verbose", is_flag=True, default=False, help="Show per-row changes.")
+def update(
+    month: str,
+    transaction_ids: tuple[str, ...],
+    row_numbers: tuple[int, ...],
+    category: str | None,
+    subcategory: str | None,
+    merchant: str | None,
+    description: str | None,
+    source: str | None,
+    is_recurring: bool | None,
+    dry_run: bool,
+    local_only: bool,
+    sheet_only: bool,
+    verbose: bool,
+) -> None:
+    """Update specific rows in place without reprocessing a whole month.
+
+    Rows are selected by --transaction-id (stable) or --row (the row number
+    you see in the sheet). Only the fields you pass are changed; everything
+    else in the row is left alone. The edit is mirrored to the local
+    output/YYYY-MM.csv by default so a later `expense push` keeps it.
+
+    \b
+    Examples:
+      expense update --month 2026-06 --row 42 --category "Personal Care" --subcategory Cosmetics
+      expense update --month 2026-06 --transaction-id 1a2b3c4d5e6f --dry-run
+      expense update --month 2026-07 --transaction-id 1a2b3c4d5e6f --source Target
+    """
+    _configure_logging(verbose, debug=False)
+
+    try:
+        month = _validate_month(month)
+    except click.BadParameter as exc:
+        click.echo(f"Error: {exc.format_message()}", err=True)
+        sys.exit(1)
+
+    if not transaction_ids and not row_numbers:
+        click.echo(
+            "Error: provide at least one --transaction-id or --row selector.", err=True
+        )
+        sys.exit(1)
+    if local_only and sheet_only:
+        click.echo(
+            "Error: --local-only and --sheet-only are mutually exclusive.", err=True
+        )
+        sys.exit(1)
+    if local_only and row_numbers:
+        click.echo(
+            "Error: --row requires the sheet; use --transaction-id with --local-only.",
+            err=True,
+        )
+        sys.exit(1)
+
+    root = Path.cwd()
+
+    try:
+        from expense_tracker.config import load_categories, load_config
+
+        config = load_config(root)
+        categories = load_categories(root)
+    except FileNotFoundError as exc:
+        click.echo(f"Error: {exc}. Run 'expense init' to create the project structure.", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        click.echo(f"Error loading configuration: {exc}", err=True)
+        sys.exit(1)
+
+    # Build the patch. Changing the category without naming a subcategory
+    # clears the old (now invalid) subcategory instead of leaving it stale.
+    patch: dict[str, object] = {}
+    if category is not None:
+        patch["category"] = category
+        patch["subcategory"] = subcategory if subcategory is not None else ""
+    elif subcategory is not None:
+        patch["subcategory"] = subcategory
+    if merchant is not None:
+        patch["merchant"] = merchant
+    if description is not None:
+        patch["description"] = description
+    if source is not None:
+        patch["source"] = source
+    if is_recurring is not None:
+        patch["is_recurring"] = is_recurring
+
+    if not patch:
+        click.echo(
+            "Error: no fields to update (pass e.g. --category or --subcategory).",
+            err=True,
+        )
+        sys.exit(1)
+
+    ok, message = _validate_category_choice(
+        patch.get("category"), patch.get("subcategory"), categories
+    )
+    if not ok:
+        click.echo(f"Error: {message}", err=True)
+        sys.exit(1)
+
+    wants_sheet = not local_only
+    wants_local = not sheet_only
+    csv_path = root / config.output_dir / f"{month}.csv"
+
+    sheet_records: list[dict] = []
+    if wants_sheet:
+        if config.sheets is None or not config.sheets.spreadsheet_id:
+            click.echo(
+                "Error: Google Sheets is not configured. Use --local-only.", err=True
+            )
+            sys.exit(1)
+
+        from expense_tracker.sheets import (
+            _authenticate,
+            _get_worksheet,
+            update_sheet_rows,
+        )
+
+        try:
+            client = _authenticate(config.sheets, root)
+            worksheet = _get_worksheet(client, config.sheets)
+            sheet_records = update_sheet_rows(
+                worksheet,
+                patch=patch,
+                month=month,
+                transaction_ids=transaction_ids,
+                row_numbers=row_numbers,
+                dry_run=dry_run,
+            )
+        except (ValueError, KeyError, IndexError) as exc:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
+        except Exception as exc:
+            click.echo(f"Error updating Google Sheets: {exc}", err=True)
+            sys.exit(1)
+
+    resolved_ids = [r["transaction_id"] for r in sheet_records if r["transaction_id"]]
+    if not wants_sheet:
+        resolved_ids = list(transaction_ids)
+
+    local_updated = 0
+    if wants_local and not dry_run:
+        if not csv_path.exists():
+            click.echo(
+                f"Warning: {csv_path} not found; skipped local CSV update.", err=True
+            )
+        else:
+            from expense_tracker.export import patch_csv_rows
+
+            try:
+                local_updated = patch_csv_rows(
+                    csv_path, {tid: patch for tid in resolved_ids}
+                )
+            except Exception as exc:
+                click.echo(f"Error updating {csv_path}: {exc}", err=True)
+                sys.exit(1)
+            if local_updated < len(resolved_ids):
+                click.echo(
+                    f"Warning: {len(resolved_ids) - local_updated} transaction(s) "
+                    f"not found in {csv_path.name}.",
+                    err=True,
+                )
+
+    # Report what happened (or what would happen, for --dry-run).
+    click.echo()
+    if dry_run:
+        click.echo("Dry run - no changes written.")
+    for record in sheet_records:
+        location = f"sheet row {record['sheet_row']}"
+        click.echo(f"{record['transaction_id']} ({location}):")
+        if record["changes"]:
+            for column, (old, new) in record["changes"].items():
+                click.echo(f"  {column}: {old!r} -> {new!r}")
+        else:
+            click.echo("  (no changes)")
+    if wants_local and not wants_sheet:
+        for tid in resolved_ids:
+            click.echo(f"{tid} (local CSV):")
+            for column, value in patch.items():
+                click.echo(f"  {column}: -> {value!r}")
+    if sheet_records:
+        click.echo(
+            f"\n{len(sheet_records)} sheet row(s) targeted for {month} "
+            f"({'no changes written' if dry_run else 'updated'})."
+        )
+    if wants_local and not sheet_records:
+        local_status = "no changes written" if dry_run else f"{local_updated} updated"
+        click.echo(
+            f"\n{len(resolved_ids)} local row(s) targeted for {month} ({local_status})."
+        )
+    if not sheet_records and not wants_local:
+        click.echo(f"No rows targeted for {month}.")
+
+
 @cli.command()
 @click.option(
     "--dir", "target_dir", default=".", type=click.Path(), help="Directory to initialize."
