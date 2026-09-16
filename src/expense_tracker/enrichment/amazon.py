@@ -20,8 +20,11 @@ Design decisions:
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -558,12 +561,35 @@ class AmazonEnrichmentProvider:
         orders: list[AmazonOrder] = []
 
         with sync_playwright() as p:
+            # Real Chrome (channel="chrome") is far less likely to be trapped in
+            # Amazon's signin loop than Playwright's bundled Chromium.  Opt in
+            # with AMAZON_BROWSER_CHANNEL=chrome; defaults to the bundled build.
             context = p.chromium.launch_persistent_context(
                 user_data_dir=str(profile_dir),
                 headless=False,
                 viewport={"width": 1280, "height": 900},
+                channel=os.getenv("AMAZON_BROWSER_CHANNEL") or None,
                 args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
             )
+            context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+            )
+
+            # Optionally restore a login snapshot captured by the interactive
+            # hold helper.  This carries session-only Amazon auth cookies that
+            # never make it into the persistent profile's on-disk store.
+            state_file = os.getenv("AMAZON_STORAGE_STATE")
+            if state_file and Path(state_file).is_file():
+                try:
+                    state = json.loads(Path(state_file).read_text(encoding="utf-8"))
+                    cookies = state.get("cookies", [])
+                    if cookies:
+                        context.add_cookies(cookies)
+                        logger.info(
+                            "Restored %d cookie(s) from %s", len(cookies), state_file
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Could not restore storage state %s: %s", state_file, exc)
 
             page = context.pages[0] if context.pages else context.new_page()
 
@@ -595,39 +621,79 @@ class AmazonEnrichmentProvider:
                 )
 
             finally:
+                # Persist the (possibly rotated) session back to the snapshot so
+                # subsequent runs keep working without a fresh interactive login.
+                state_file = os.getenv("AMAZON_STORAGE_STATE")
+                if state_file:
+                    try:
+                        context.storage_state(path=state_file)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("Could not persist storage state to %s", state_file)
                 context.close()
 
         return orders
 
     def _needs_login(self, page: "Page") -> bool:  # noqa: F821
-        """Check if the current page is an Amazon auth/challenge page."""
+        """Check if the current page is an Amazon auth/challenge page.
+
+        Amazon routes every signin/2FA/challenge/register flow through
+        ``/ap/`` or a ``/signin`` URL, so treat any of those as "still logging
+        in" rather than trying to enumerate each individual endpoint.
+        """
         url = page.url.lower()
-        auth_indicators = [
-            "/ap/signin", "/ap/mfa", "/ap/challenge", "/ap/cvf",
-            "/ap/forgotpassword",
-        ]
-        return any(indicator in url for indicator in auth_indicators)
+        return "/ap/" in url or "/signin" in url
+
+    def _logged_in(self, page: "Page") -> bool:  # noqa: F821
+        """Return True when the browser holds an Amazon authentication cookie.
+
+        A URL check is not trustworthy here: Amazon routes through the
+        homepage during signin, so a non-auth URL can appear momentarily
+        before bouncing back to ``/ap/signin``.  The presence of an ``at-``,
+        ``sess-at-``, or ``x-acb`` cookie is a positive signal that the user
+        is actually authenticated.
+        """
+        try:
+            cookies = page.context.cookies("https://www.amazon.com")
+        except Exception:  # noqa: BLE001
+            return False
+        if self._needs_login(page):
+            return False
+        return any(
+            c.get("name", "").startswith(("at-", "sess-at-", "x-acb"))
+            for c in cookies
+        )
 
     def _wait_for_login(self, page: "Page") -> None:  # noqa: F821
         """Wait for the user to complete Amazon login (including 2FA).
 
-        Blocks until the page URL is no longer an auth/challenge page,
-        indicating the user has successfully authenticated.
+        Polls until the page is on a real non-auth Amazon URL and stays there,
+        so a navigation in progress is never mistaken for a completed login.
+
+        Raises:
+            TimeoutError: If login is not completed within the window given
+                by ``AMAZON_LOGIN_TIMEOUT`` (seconds, default 300).
         """
         logger.info("Waiting for login to complete (handle 2FA if prompted)...")
+        timeout_seconds = int(os.getenv("AMAZON_LOGIN_TIMEOUT", "300"))
+        logger.info("Waiting up to %d s for login...", timeout_seconds)
 
-        auth_indicators = [
-            "/ap/signin", "/ap/mfa", "/ap/challenge", "/ap/cvf",
-            "/ap/forgotpassword",
-        ]
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            try:
+                if self._logged_in(page):
+                    # Require it to stay logged in briefly so a redirect in
+                    # progress is not treated as success.
+                    page.wait_for_timeout(1500)
+                    if self._logged_in(page):
+                        logger.info("Login completed successfully")
+                        return
+            except Exception as exc:  # page may be mid-navigation
+                logger.debug("Login polling error: %s", exc)
+            page.wait_for_timeout(1000)
 
-        def _is_past_auth(url: str) -> bool:
-            lower = url.lower()
-            return not any(ind in lower for ind in auth_indicators)
-
-        # Wait up to 5 minutes for the user to complete login + 2FA.
-        page.wait_for_url(_is_past_auth, timeout=300_000)
-        logger.info("Login completed successfully")
+        raise TimeoutError(
+            f"Amazon login not completed within {timeout_seconds} s"
+        )
 
     def _scrape_all_pages(
         self,
