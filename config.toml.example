@@ -11,7 +11,7 @@ date_window_days = 5
 
 [llm]
 provider = "anthropic"          # "anthropic" or "none"
-model = "claude-sonnet-4-20250514"
+model = "claude-sonnet-5"       # claude-sonnet-4-20250514 was retired 2026-06-15
 api_key_env = "ANTHROPIC_API_KEY"  # Name of env var containing the API key
 
 # Account definitions
