@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -834,14 +835,27 @@ def scrape_target_orders(
             user_data_dir=str(profile_dir),
             headless=headless,
             viewport={"width": 1280, "height": 900},
+            channel=os.getenv("TARGET_BROWSER_CHANNEL") or None,
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+        )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
 
         page = context.pages[0] if context.pages else context.new_page()
 
         try:
-            # Navigate to Target order history
-            page.goto("https://www.target.com/orders", wait_until="networkidle")
+            # Navigate to Target order history.  Use domcontentloaded (not
+            # networkidle) because Target's SPA keeps network activity open and
+            # networkidle can hang indefinitely.
+            page.goto(
+                "https://www.target.com/orders",
+                wait_until="domcontentloaded",
+                timeout=60000,
+            )
+            _wait_for_captcha_clear(
+                page, timeout_seconds=int(__import__("os").getenv("TARGET_CAPTCHA_TIMEOUT", "300"))
+            )
 
             def _is_login_page() -> bool:
                 url = page.url.lower()
@@ -875,7 +889,10 @@ def scrape_target_orders(
                     )
                 logger.info("Login successful — session persisted via browser profile.")
                 # Let the orders page render after redirect
-                page.wait_for_load_state("networkidle")
+                try:
+                    page.wait_for_load_state("networkidle", timeout=15000)
+                except Exception:
+                    pass
 
             # Check if we need to log in (retry up to 2 times in case
             # the redirect to login happens after initial page load)
@@ -896,7 +913,11 @@ def scrape_target_orders(
                 # If selectors failed, check if we got redirected to login
                 if _is_login_page():
                     _wait_for_user_login()
-                    page.goto("https://www.target.com/orders", wait_until="networkidle")
+                    page.goto(
+                        "https://www.target.com/orders",
+                        wait_until="domcontentloaded",
+                        timeout=60000,
+                    )
                     try:
                         page.wait_for_selector(
                             PAGE_READY_SELECTOR,
@@ -934,7 +955,8 @@ def scrape_target_orders(
                     try:
                         page.goto(
                             "https://www.target.com/orders",
-                            wait_until="networkidle",
+                            wait_until="domcontentloaded",
+                            timeout=60000,
                         )
                         page.wait_for_selector(PAGE_READY_SELECTOR, timeout=15000)
                         time.sleep(2)
@@ -970,6 +992,59 @@ def scrape_target_orders(
     return orders
 
 
+CAPTCHA_SELECTORS = (
+    "iframe#px-captcha-modal",
+    "iframe#px-captcha",
+    "#px-captcha-modal",
+    "#px-captcha",
+)
+
+
+def _wait_for_captcha_clear(page, timeout_seconds: int = 300) -> bool:
+    """Block while a PerimeterX captcha overlay is visible.
+
+    Target occasionally injects a captcha modal that intercepts pointer
+    events, which makes Playwright clicks time out.  When this appears we
+    log a clear prompt and poll until the overlay disappears or the
+    timeout expires, giving an operator a chance to solve it manually in
+    the visible browser window.
+
+    Returns:
+        ``True`` if no captcha is present (or it was cleared), ``False``
+        if the overlay was still visible when the timeout expired.
+    """
+    deadline = time.time() + timeout_seconds
+    prompted = False
+    while time.time() < deadline:
+        visible = False
+        for selector in CAPTCHA_SELECTORS:
+            try:
+                element = page.query_selector(selector)
+            except Exception:
+                element = None
+            if element is not None:
+                try:
+                    if element.is_visible():
+                        visible = True
+                        break
+                except Exception:
+                    pass
+        if not visible:
+            if prompted:
+                logger.info("Captcha cleared; continuing.")
+            return True
+        if not prompted:
+            logger.warning(
+                "PerimeterX captcha detected -- please solve it in the "
+                "browser window (waiting up to %d s).",
+                timeout_seconds,
+            )
+            prompted = True
+        time.sleep(1)
+    logger.error("Captcha still present after %d s; continuing anyway.", timeout_seconds)
+    return False
+
+
 def _scrape_tab(
     page,
     tab_name: str,
@@ -999,6 +1074,13 @@ def _scrape_tab(
         logger.debug("Tab %r not found on page (selector: %s)", tab_name, tab_selector)
         return None
 
+    # PerimeterX may inject a captcha modal that intercepts clicks.  Give a
+    # human time to solve it (override with TARGET_CAPTCHA_TIMEOUT seconds),
+    # then fall back to a JS click below if it is still present.
+    import os as _os
+    _captcha_timeout = int(_os.getenv("TARGET_CAPTCHA_TIMEOUT", "300"))
+    _wait_for_captcha_clear(page, timeout_seconds=_captcha_timeout)
+
     # Snapshot order card count and first-card text *before* clicking the
     # tab so we can detect when the SPA has actually swapped tab content.
     pre_click_card_count = len(page.query_selector_all(ORDER_CARD_SELECTOR))
@@ -1018,7 +1100,17 @@ def _scrape_tab(
         logger.debug("Tab %r is already selected, skipping click", tab_name)
     else:
         logger.info("Clicking %r tab", tab_name)
-        tab_button.click()
+        try:
+            tab_button.click(timeout=15000)
+        except Exception as exc:
+            # A PerimeterX overlay can intercept pointer events.  Fall back
+            # to dispatching a DOM click directly on the element, which
+            # bypasses hit-testing and still triggers React's handler.
+            logger.warning(
+                "Normal click on %r tab failed (%s); retrying via JS click",
+                tab_name, exc,
+            )
+            page.eval_on_selector(tab_selector, "el => el.click()")
 
     # Wait for the tab content to load.  Target's SPA replaces the panel
     # content when the tab is activated; give it time to render.
