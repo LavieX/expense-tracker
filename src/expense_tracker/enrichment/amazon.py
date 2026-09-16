@@ -57,6 +57,22 @@ ORDER_HISTORY_URL = "https://www.amazon.com/your-orders/orders?timeFilter=year-{
 AUTH_STATE_DIR = ".auth/amazon"
 
 
+def _storage_state_path(auth_dir: Path) -> Path:
+    """Return the Amazon login-snapshot path for *auth_dir*.
+
+    ``AMAZON_STORAGE_STATE`` overrides the location; otherwise each account
+    keeps a snapshot next to its browser profile, e.g.
+    ``.auth/amazon-primary/storage-state.json``.  The snapshot carries the
+    session-only auth cookies that never reach the persistent profile's
+    on-disk cookie store, so it removes the need for a fresh interactive
+    login on every run.
+    """
+    override = os.getenv("AMAZON_STORAGE_STATE")
+    if override:
+        return Path(override)
+    return auth_dir / "storage-state.json"
+
+
 @dataclass
 class AmazonLineItem:
     """A single item within an Amazon order.
@@ -575,21 +591,21 @@ class AmazonEnrichmentProvider:
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
             )
 
-            # Optionally restore a login snapshot captured by the interactive
-            # hold helper.  This carries session-only Amazon auth cookies that
-            # never make it into the persistent profile's on-disk store.
-            state_file = os.getenv("AMAZON_STORAGE_STATE")
-            if state_file and Path(state_file).is_file():
+            # Restore the login snapshot if one exists.  This carries
+            # session-only Amazon auth cookies that never make it into the
+            # persistent profile's on-disk store.
+            state_path = _storage_state_path(auth_dir)
+            if state_path.is_file():
                 try:
-                    state = json.loads(Path(state_file).read_text(encoding="utf-8"))
+                    state = json.loads(state_path.read_text(encoding="utf-8"))
                     cookies = state.get("cookies", [])
                     if cookies:
                         context.add_cookies(cookies)
                         logger.info(
-                            "Restored %d cookie(s) from %s", len(cookies), state_file
+                            "Restored %d cookie(s) from %s", len(cookies), state_path
                         )
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("Could not restore storage state %s: %s", state_file, exc)
+                    logger.warning("Could not restore storage state %s: %s", state_path, exc)
 
             page = context.pages[0] if context.pages else context.new_page()
 
@@ -623,12 +639,12 @@ class AmazonEnrichmentProvider:
             finally:
                 # Persist the (possibly rotated) session back to the snapshot so
                 # subsequent runs keep working without a fresh interactive login.
-                state_file = os.getenv("AMAZON_STORAGE_STATE")
-                if state_file:
-                    try:
-                        context.storage_state(path=state_file)
-                    except Exception:  # noqa: BLE001
-                        logger.debug("Could not persist storage state to %s", state_file)
+                state_path = _storage_state_path(auth_dir)
+                try:
+                    state_path.parent.mkdir(parents=True, exist_ok=True)
+                    context.storage_state(path=str(state_path))
+                except Exception:  # noqa: BLE001
+                    logger.debug("Could not persist storage state to %s", state_path)
                 context.close()
 
         return orders

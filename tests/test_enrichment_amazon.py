@@ -1236,6 +1236,25 @@ class TestPerAccountSessionStorage:
         assert "secondary" in str(dir2)
 
 
+class TestStorageStatePath:
+    """Tests for resolving the Amazon login-snapshot path."""
+
+    def test_defaults_next_to_auth_dir(self, tmp_path: Path) -> None:
+        """Without an override, the snapshot lives beside the profile."""
+        from expense_tracker.enrichment.amazon import _storage_state_path
+
+        auth_dir = tmp_path / "amazon-primary"
+        assert _storage_state_path(auth_dir) == auth_dir / "storage-state.json"
+
+    def test_env_override_wins(self, tmp_path: Path, monkeypatch) -> None:
+        """AMAZON_STORAGE_STATE overrides the default location."""
+        from expense_tracker.enrichment.amazon import _storage_state_path
+
+        override = tmp_path / "custom" / "snap.json"
+        monkeypatch.setenv("AMAZON_STORAGE_STATE", str(override))
+        assert _storage_state_path(tmp_path / "amazon-primary") == override
+
+
 class TestMultiAccountCLISummary:
     """Tests for per-account CLI summary output with multiple accounts."""
 
