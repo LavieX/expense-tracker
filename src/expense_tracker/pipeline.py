@@ -41,6 +41,7 @@ def run(
     rules: list[MerchantRule],
     root: Path,
     exclude_patterns: list[str] | None = None,
+    enrich: bool = True,
 ) -> PipelineResult:
     """Run the full processing pipeline for *month*.
 
@@ -102,10 +103,20 @@ def run(
     transactions = dedup_result.transactions
 
     # -- Stage 3: Detect transfers --------------------------------------------
-    transfer_result = _detect_transfers(transactions, config)
-    all_warnings.extend(transfer_result.warnings)
-    all_errors.extend(transfer_result.errors)
-    transactions = transfer_result.transactions
+    transfers_result = _detect_transfers(transactions, config)
+    all_warnings.extend(transfers_result.warnings)
+    all_errors.extend(transfers_result.errors)
+    transactions = transfers_result.transactions
+
+    # When called for enrichment matching we must stop before applying any
+    # existing enrichment cache.  Otherwise the matcher would see already-
+    # split child transactions instead of the original bank transactions.
+    if not enrich:
+        return PipelineResult(
+            transactions=transactions,
+            warnings=all_warnings,
+            errors=all_errors,
+        )
 
     # -- Stage 4: Enrich ------------------------------------------------------
     enrich_result = _enrich(transactions, root, config)

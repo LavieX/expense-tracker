@@ -108,8 +108,15 @@ def scrape_venmo_transactions(
                 url=acct.get("url", ""),
             )
         except Exception as exc:
-            logger.error("Could not get credentials for Venmo (%s): %s", label, exc)
-            continue
+            # Credentials may be unavailable when no KeePass/KPX backend is
+            # configured.  Fall back to the persisted browser session; if it
+            # has expired, the login wait below lets an operator sign in.
+            logger.warning(
+                "Could not get credentials for Venmo (%s): %s. "
+                "Falling back to saved browser session.",
+                label, exc,
+            )
+            username, password = "", ""
 
         profile = auth_dir / f"venmo-{label}" / "browser-profile"
         profile.mkdir(parents=True, exist_ok=True)
@@ -504,12 +511,21 @@ def enrich_venmo(
     transactions: list[dict],
     cache_dir: Path,
     auth_dir: Path | None = None,
+    accounts: list[dict] | None = None,
 ) -> dict:
     """Scrape Venmo and write enrichment cache files.
 
+    Args:
+        month: Target month as ``"YYYY-MM"`` string.
+        transactions: Bank transactions to match against.
+        cache_dir: Directory for enrichment cache files.
+        auth_dir: Base auth directory. Defaults to ``.auth``.
+        accounts: Optional subset of ``VENMO_ACCOUNTS`` to scrape. When
+            ``None``, all configured accounts are scraped.
+
     Returns summary dict with counts.
     """
-    venmo_txns = scrape_venmo_transactions(month, auth_dir=auth_dir)
+    venmo_txns = scrape_venmo_transactions(month, auth_dir=auth_dir, accounts=accounts)
     matches = match_venmo_to_bank(venmo_txns, transactions)
 
     cache_dir.mkdir(parents=True, exist_ok=True)

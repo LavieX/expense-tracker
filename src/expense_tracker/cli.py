@@ -254,9 +254,31 @@ def learn(original: str, corrected: str, verbose: bool) -> None:
     help="Enrichment source to scrape (amazon, target, or venmo).",
 )
 @click.option("--headless", is_flag=True, default=False, help="Run browser in headless mode.")
+@click.option(
+    "--amazon-account",
+    "amazon_account_labels",
+    multiple=True,
+    help="Restrict Amazon enrichment to these account labels (repeatable). "
+    "Default: all configured [[enrichment.amazon]] accounts.",
+)
+@click.option(
+    "--venmo-account",
+    "venmo_account_labels",
+    multiple=True,
+    help="Restrict Venmo enrichment to these account labels, e.g. colleen/lavie "
+    "(repeatable). Default: all accounts.",
+)
 @click.option("--verbose", is_flag=True, default=False, help="Detailed progress output.")
 @click.option("--debug", is_flag=True, default=False, help="Developer-level diagnostics.")
-def enrich(month: str, source: str, headless: bool, verbose: bool, debug: bool) -> None:
+def enrich(
+    month: str,
+    source: str,
+    headless: bool,
+    amazon_account_labels: tuple[str, ...],
+    venmo_account_labels: tuple[str, ...],
+    verbose: bool,
+    debug: bool,
+) -> None:
     """Scrape retailer order history and match to bank transactions."""
     _configure_logging(verbose, debug)
 
@@ -305,6 +327,7 @@ def enrich(month: str, source: str, headless: bool, verbose: bool, debug: bool) 
             rules=rules,
             root=root,
             exclude_patterns=exclude_patterns,
+            enrich=False,
         )
         # Convert Transaction objects to dicts for the enrichment provider
         txn_dicts = [
@@ -375,6 +398,21 @@ def enrich(month: str, source: str, headless: bool, verbose: bool, debug: bool) 
         if not amazon_accounts:
             amazon_accounts = [AmazonAccountConfig(label="default")]
 
+        if amazon_account_labels:
+            wanted = {label.lower() for label in amazon_account_labels}
+            available = {a.label.lower() for a in amazon_accounts}
+            missing = wanted - available
+            if missing:
+                click.echo(
+                    f"Error: unknown Amazon account(s): {', '.join(sorted(missing))}. "
+                    f"Available: {', '.join(sorted(available))}",
+                    err=True,
+                )
+                sys.exit(1)
+            amazon_accounts = [
+                a for a in amazon_accounts if a.label.lower() in wanted
+            ]
+
         if verbose:
             labels = [a.label for a in amazon_accounts]
             click.echo(f"Amazon accounts to scrape: {', '.join(labels)}")
@@ -432,7 +470,23 @@ def enrich(month: str, source: str, headless: bool, verbose: bool, debug: bool) 
         return
 
     elif source_lower == "venmo":
-        from expense_tracker.enrichment.venmo import enrich_venmo
+        from expense_tracker.enrichment.venmo import VENMO_ACCOUNTS, enrich_venmo
+
+        venmo_accounts = None
+        if venmo_account_labels:
+            wanted = {label.lower() for label in venmo_account_labels}
+            available = {a["label"].lower() for a in VENMO_ACCOUNTS}
+            missing = wanted - available
+            if missing:
+                click.echo(
+                    f"Error: unknown Venmo account(s): {', '.join(sorted(missing))}. "
+                    f"Available: {', '.join(sorted(available))}",
+                    err=True,
+                )
+                sys.exit(1)
+            venmo_accounts = [
+                a for a in VENMO_ACCOUNTS if a["label"].lower() in wanted
+            ]
 
         try:
             result = enrich_venmo(
@@ -440,6 +494,7 @@ def enrich(month: str, source: str, headless: bool, verbose: bool, debug: bool) 
                 transactions=txn_dicts,
                 cache_dir=cache_dir,
                 auth_dir=root / ".auth",
+                accounts=venmo_accounts,
             )
         except ImportError as exc:
             click.echo(f"Error: {exc}", err=True)
