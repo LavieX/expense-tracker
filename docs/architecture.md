@@ -102,7 +102,7 @@ src/expense_tracker/                 (~9,300 lines total)
         venmo.py           # Venmo statement/feed scraper (~540)
     download/
         __init__.py        # Package docs: session persistence strategy
-        base.py            # Shared helpers: KeePass/KPX credential lookup, auth dirs
+        base.py            # Shared helpers: Proton Pass (pass-cli) credential lookup, auth dirs
         chase.py           # Chase CSV downloader (Playwright)
         capital_one.py     # Capital One CSV downloader (Playwright)
         elevations.py      # Elevations CSV downloader (Playwright)
@@ -415,10 +415,10 @@ browser sessions** in `.auth/<bank>/state.json`:
 2. Subsequent runs: saved session reused (headless possible); expiry falls
    back to interactive login.
 
-Credentials come from KeePass — `download/base.py` tries a running **KPX**
-credential server first, then direct `pykeepass` (path + master password via
-`--keepass-file`/`KEEPASS_FILE`, `--keepass-password`/`KEEPASS_PASSWORD`).
-Credentials are never logged or stored by the app.
+Credentials come from Proton Pass — `download/base.py` shells out to
+`pass-cli item view` (must already be logged in via `pass-cli login`),
+looking up an item by title in the "Financials" vault. Credentials are
+never logged or stored by the app.
 
 ---
 
@@ -432,7 +432,7 @@ expense learn    --original PATH --corrected PATH [--verbose]
 expense enrich   --month YYYY-MM --source amazon|target|venmo [--headless] [--verbose] [--debug]
 expense push     [--month YYYY-MM | --all] [--verbose]
 expense download --month YYYY-MM [--source chase|capital-one|elevations|all]
-                 [--auth BANK] [--headless] [--keepass-file PATH] [--keepass-password PW]
+                 [--auth BANK] [--headless]
 expense init     [--dir PATH]
 ```
 
@@ -739,8 +739,7 @@ interactive first run with session state persisted under `.auth/<bank>/`,
 then reuse (headless-capable) with interactive fallback on expiry. Selector
 strategy for React SPAs: comma-ordered selector lists, most-current-first,
 legacy kept as fallbacks; debug HTML dumps on failure. Credentials come from
-KeePass (KPX server preferred, `pykeepass` fallback) — never from config
-files or env vars in plaintext.
+Proton Pass (`pass-cli`) — never from config files or env vars in plaintext.
 
 ### ADR-11: Google Sheets as the Analysis Layer
 
@@ -770,7 +769,9 @@ retailer rule from masking product-specific rules.
 | `tomli-w` | Writing learned rules (`tomllib` is read-only) |
 | `gspread`, `google-auth` | Google Sheets push |
 | `playwright` | Bank download + retailer enrichment automation |
-| `pykeepass` / `kpx` (optional) | Credential lookup for browser automation |
+
+Credential lookup shells out to `pass-cli` (Proton Pass's CLI, installed
+separately) rather than a Python dependency.
 
 `tomllib`, `csv`, `hashlib`, `json`, `subprocess` from stdlib.
 
@@ -789,6 +790,16 @@ GitHub Actions (`.github/workflows/ci.yml`): Python 3.12, `pip install -e
 ---
 
 ## Changelog
+
+### 2026-10-07 — Credential lookup switched to Proton Pass
+
+`download/base.py`'s `get_credentials()` now shells out to `pass-cli`
+(Proton Pass's CLI) instead of KeePass/KPX — the user migrated password
+managers. Items are looked up by exact title in the "Financials" vault; the
+`--keepass-file`/`--keepass-password` CLI flags and `KEEPASS_FILE`/
+`KEEPASS_PASSWORD` env vars are gone. `pass-cli login` must be run once per
+machine before `expense download`/`expense enrich --source venmo` can read
+credentials automatically.
 
 ### 2026-07 — Full rewrite to match implemented system
 

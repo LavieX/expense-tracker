@@ -25,7 +25,7 @@ from .base import DEFAULT_AUTH_DIR, download_dir, get_credentials, launch_persis
 logger = logging.getLogger(__name__)
 
 BANK = "elevations"
-KEEPASS_ENTRY = "Elevations CU (Joint)"
+PASS_ENTRY = "Elevations CU (Joint)"
 LOGIN_URL = "https://www.elevationscu.com/login"
 DASHBOARD_URL = "https://secure.elevationscu.com/Dashboard"
 EXPORT_URL = "https://secure.elevationscu.com/MyAccountsV2/Export"
@@ -46,16 +46,10 @@ async def download_elevations(
     month: str,
     root: Path = Path.cwd(),
     auth_dir: Path = DEFAULT_AUTH_DIR,
-    keepass_file: str | None = None,
-    keepass_password: str | None = None,
     headless: bool = False,
     account_id: str = DEFAULT_ACCOUNT_ID,
 ) -> Path | None:
-    username, password = get_credentials(
-        keepass_path=keepass_file,
-        keepass_password=keepass_password,
-        entry_title=KEEPASS_ENTRY,
-    )
+    username, password = get_credentials(entry_title=PASS_ENTRY)
 
     year, mon = month.split("-")
     start = date(int(year), int(mon), 1)

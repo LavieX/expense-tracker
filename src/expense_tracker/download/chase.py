@@ -27,7 +27,7 @@ from .base import DEFAULT_AUTH_DIR, download_dir, get_credentials, launch_persis
 logger = logging.getLogger(__name__)
 
 BANK = "chase"
-KEEPASS_ENTRY = "Chase Bank"
+PASS_ENTRY = "Chase Bank"
 LOGIN_URL = "https://secure.chase.com"
 ACCOUNT_ID = "747565458"
 DOWNLOAD_URL = (
@@ -122,15 +122,9 @@ async def download_chase(
     month: str,
     root: Path = Path.cwd(),
     auth_dir: Path = DEFAULT_AUTH_DIR,
-    keepass_file: str | None = None,
-    keepass_password: str | None = None,
     headless: bool = False,
 ) -> Path | None:
-    username, password = get_credentials(
-        keepass_path=keepass_file,
-        keepass_password=keepass_password,
-        entry_title=KEEPASS_ENTRY,
-    )
+    username, password = get_credentials(entry_title=PASS_ENTRY)
 
     year, mon = month.split("-")
     start = date(int(year), int(mon), 1)

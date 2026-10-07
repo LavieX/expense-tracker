@@ -61,5 +61,5 @@ rationale lives in `docs/architecture.md`.
   fallbacks — extend, don't replace.
 - **`download/` and `enrichment/` hit real accounts.** Keep Playwright code
   defensive (bot detection, session expiry) and never log credentials.
-  `download/base.py` reads credentials from KPX/KeePass only.
+  `download/base.py` reads credentials from Proton Pass (`pass-cli`) only.
 - Amounts are `Decimal`; construct from `str`, never `float`.

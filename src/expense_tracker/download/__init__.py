@@ -19,6 +19,6 @@ first login.  The workflow mirrors the Target enrichment scraper:
 2. **Subsequent runs** — the saved session is reused.  If the session has
    expired the script falls back to interactive login.
 
-Credentials are read from a KeePass ``.kdbx`` file whose path and master
-password are provided via environment variables or CLI flags.
+Credentials are read from Proton Pass via ``pass-cli`` (must already be
+logged in with ``pass-cli login``), by item title in the "Financials" vault.
 """

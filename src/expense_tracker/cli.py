@@ -1030,16 +1030,6 @@ def init(target_dir: str) -> None:
     help="Interactive auth-only mode: log in and save session, no download.",
 )
 @click.option("--headless", is_flag=True, default=False, help="Run browser in headless mode.")
-@click.option(
-    "--keepass-file",
-    envvar="KEEPASS_FILE",
-    help="Path to KeePass .kdbx file (or set KEEPASS_FILE).",
-)
-@click.option(
-    "--keepass-password",
-    envvar="KEEPASS_PASSWORD",
-    help="KeePass master password (or set KEEPASS_PASSWORD).",
-)
 @click.option("--verbose", is_flag=True, default=False, help="Detailed progress output.")
 @click.option("--debug", is_flag=True, default=False, help="Developer-level diagnostics.")
 def download(
@@ -1047,15 +1037,14 @@ def download(
     source: str,
     auth_only: str | None,
     headless: bool,
-    keepass_file: str | None,
-    keepass_password: str | None,
     verbose: bool,
     debug: bool,
 ) -> None:
     """Download bank transaction CSVs.
 
     First run requires an interactive browser for login (MFA / CAPTCHA).
-    Session is saved for subsequent headless runs.
+    Session is saved for subsequent headless runs. Credentials are read
+    from Proton Pass via ``pass-cli`` (must already be logged in).
 
     \b
     Examples:
@@ -1073,7 +1062,7 @@ def download(
     if auth_only:
         # Auth-only mode: just log in and save session.
         click.echo(f"Authenticating with {auth_only}…")
-        _run_auth(auth_only, root, auth_dir, keepass_file, keepass_password)
+        _run_auth(auth_only, root, auth_dir)
         return
 
     if not month:
@@ -1092,9 +1081,7 @@ def download(
 
     for src in sources:
         click.echo(f"\nDownloading {src} for {month}…")
-        result = asyncio.run(
-            _download_source(src, month, root, auth_dir, keepass_file, keepass_password, headless)
-        )
+        result = asyncio.run(_download_source(src, month, root, auth_dir, headless))
         if result:
             click.echo(f"  ✓ {result}")
         else:
@@ -1106,18 +1093,9 @@ async def _download_source(
     month: str,
     root: Path,
     auth_dir: Path,
-    keepass_file: str | None,
-    keepass_password: str | None,
     headless: bool,
 ) -> Path | None:
-    kwargs = dict(
-        month=month,
-        root=root,
-        auth_dir=auth_dir,
-        keepass_file=keepass_file,
-        keepass_password=keepass_password,
-        headless=headless,
-    )
+    kwargs = dict(month=month, root=root, auth_dir=auth_dir, headless=headless)
     if source == "chase":
         from expense_tracker.download.chase import download_chase
         return await download_chase(**kwargs)
@@ -1131,13 +1109,7 @@ async def _download_source(
         raise ValueError(f"Unknown source: {source}")
 
 
-def _run_auth(
-    bank: str,
-    root: Path,
-    auth_dir: Path,
-    keepass_file: str | None,
-    keepass_password: str | None,
-) -> None:
+def _run_auth(bank: str, root: Path, auth_dir: Path) -> None:
     """Run interactive auth for a single bank (no download)."""
     import asyncio
 
@@ -1149,8 +1121,6 @@ def _run_auth(
             month="2026-01",
             root=root,
             auth_dir=auth_dir,
-            keepass_file=keepass_file,
-            keepass_password=keepass_password,
             headless=False,
         )
         try:

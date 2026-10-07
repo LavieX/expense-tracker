@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
-import os
+import subprocess
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -11,71 +12,64 @@ logger = logging.getLogger(__name__)
 # Default auth state directory (relative to project root).
 DEFAULT_AUTH_DIR = Path(".auth")
 
+# Default Proton Pass vault holding bank/retailer login items.
+DEFAULT_VAULT = "Financials"
 
-def get_credentials(
-    entry_title: str = "",
-    url: str = "",
-    keepass_path: str | Path | None = None,
-    keepass_password: str | None = None,
-) -> tuple[str, str]:
-    """Read *username* and *password* for a service.
 
-    Tries KPX first (preferred — uses the running credential server).
-    Falls back to direct pykeepass if KPX is not available.
+def get_credentials(entry_title: str, vault_name: str = DEFAULT_VAULT) -> tuple[str, str]:
+    """Read *username* and *password* for a login item from Proton Pass.
+
+    Shells out to ``pass-cli`` (Proton Pass's CLI), which must already be
+    logged in (``pass-cli login``). The login identifier is read from
+    whichever of the item's "username" or "email" field is populated --
+    Proton Pass login items commonly use one or the other, not both.
+
+    Args:
+        entry_title: Exact title of the Proton Pass item (e.g. "Chase Bank").
+        vault_name: Vault the item lives in. Defaults to "Financials",
+            which holds this project's bank, card, and Venmo logins.
+
+    Raises:
+        RuntimeError: If ``pass-cli`` isn't installed or isn't logged in.
+        ValueError: If no matching item is found, or it has no
+            username/email or password set.
     """
-    # Try KPX first
     try:
-        from kpx.client import KPXClient
-
-        kpx = KPXClient()
-        if kpx.is_available():
-            # Search by title or URL
-            if url:
-                creds = kpx.get_credentials(url)
-                if creds and creds.get("username"):
-                    logger.info("Credentials from KPX (url: %s)", url)
-                    return creds["username"], creds["password"]
-            if entry_title:
-                results = kpx.search(entry_title)
-                if results:
-                    # Get the first match with full details
-                    entry = kpx.get_entry(
-                        uuid=results[0]["uuid"],
-                        db_path=results[0]["db_path"],
-                    )
-                    if entry and entry.get("username"):
-                        logger.info("Credentials from KPX (title: %s)", entry_title)
-                        return entry["username"], entry["password"]
-    except (ImportError, Exception) as exc:
-        logger.debug("KPX not available: %s", exc)
-
-    # Fallback to direct pykeepass
-    try:
-        from pykeepass import PyKeePass
-    except ImportError:
-        raise ImportError(
-            "Neither kpx nor pykeepass is available for credential lookup. "
-            "Start kpx server or install pykeepass."
+        result = subprocess.run(
+            [
+                "pass-cli", "item", "view",
+                "--item-title", entry_title,
+                "--vault-name", vault_name,
+                "--output", "json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
+    except FileNotFoundError:
+        raise RuntimeError(
+            "pass-cli is not installed. Install Proton Pass's CLI and run "
+            "'pass-cli login' first."
+        ) from None
 
-    kp_path = keepass_path or os.getenv("KEEPASS_FILE")
-    kp_pass = keepass_password or os.getenv("KEEPASS_PASSWORD")
-
-    if not kp_path:
+    if result.returncode != 0:
         raise ValueError(
-            "No KeePass file specified. Set KEEPASS_FILE or pass --keepass-file."
+            f"Proton Pass entry {entry_title!r} not found in vault "
+            f"{vault_name!r}: {result.stderr.strip()}"
         )
-    if not kp_pass:
+
+    data = json.loads(result.stdout)
+    login = data["item"]["content"]["content"]["Login"]
+    username = login.get("username") or login.get("email") or ""
+    password = login.get("password") or ""
+    if not username or not password:
         raise ValueError(
-            "No KeePass password specified. Set KEEPASS_PASSWORD or pass --keepass-password."
+            f"Proton Pass entry {entry_title!r} has no username/email or "
+            "password set."
         )
 
-    kp = PyKeePass(str(kp_path), password=kp_pass)
-    entry = kp.find_entries(title=entry_title, first=True)
-    if entry is None:
-        raise ValueError(f"KeePass entry '{entry_title}' not found.")
-
-    return entry.username, entry.password
+    logger.info("Credentials from Proton Pass (title: %s)", entry_title)
+    return username, password
 
 
 def profile_dir(bank: str, auth_dir: Path = DEFAULT_AUTH_DIR) -> Path:

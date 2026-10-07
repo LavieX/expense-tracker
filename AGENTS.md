@@ -54,7 +54,7 @@ src/expense_tracker/
     sheets.py         # Google Sheets push (month upsert or full rewrite)
     parsers/          # chase.py, capital_one.py, elevations.py + registry
     enrichment/       # amazon.py, target.py, venmo.py, cache.py + provider registry
-    download/         # Playwright bank CSV downloaders + base.py (KeePass creds)
+    download/         # Playwright bank CSV downloaders + base.py (Proton Pass creds)
 tests/                # pytest; fixtures in tests/fixtures/, helpers in conftest.py
 docs/architecture.md  # The design document
 .pi/settings.json     # Project pi settings (requires project trust to load)
@@ -74,7 +74,7 @@ Scoped agent docs: read `src/AGENTS.md` before modifying application code and
    - `config.toml` (real account config)
    - `input/`, `output/` (real bank CSVs and reports)
    - `enrichment-cache/` (real order history)
-   - `.auth/` (browser sessions, Google service account, KeePass paths)
+   - `.auth/` (browser sessions, Google service account)
    - Any `*.csv` outside `tests/fixtures/`
 
    Use `config.toml.example`, `tests/fixtures/`, and `conftest.py`'s
@@ -92,9 +92,9 @@ Scoped agent docs: read `src/AGENTS.md` before modifying application code and
 ## Cautions
 
 - `expense download` and `expense enrich` drive **Playwright against real
-  bank/retailer accounts** using KeePass credentials and saved sessions in
-  `.auth/`. Only run them when the user explicitly asks; they may trigger MFA
-  prompts or bot detection.
+  bank/retailer accounts** using Proton Pass (`pass-cli`) credentials and
+  saved sessions in `.auth/`. Only run them when the user explicitly asks;
+  they may trigger MFA prompts or bot detection.
 - `expense push` writes to a real Google Sheet. `--all` clears and rewrites
   the entire sheet — prefer `--month YYYY-MM` upserts, and confirm with the
   user before pushing.
