@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from expense_tracker.enrichment.browser import resolve_browser_channel
 from expense_tracker.enrichment.cache import EnrichmentData, EnrichmentItem
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "EnrichmentResult",
     "get_provider",
     "register_provider",
+    "resolve_browser_channel",
 ]
 
 

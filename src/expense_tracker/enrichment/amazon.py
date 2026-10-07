@@ -30,6 +30,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from expense_tracker.enrichment.browser import resolve_browser_channel
 from expense_tracker.enrichment.cache import (
     EnrichmentData,
     EnrichmentItem,
@@ -320,6 +321,51 @@ def _parse_date(text: str) -> date | None:
         return None
 
 
+def _parse_print_summary_items(text: str) -> list[AmazonLineItem]:
+    """Parse item name/price pairs out of Amazon's plain-text print-summary page.
+
+    The page lists each item as a name line followed by one or two price
+    lines (the unit price and line total, identical for quantity 1), e.g.::
+
+        Purchased at Whole Foods Market
+        Chomps Original Turkey Stick Sgl, 1.15 OZ
+        $2.89
+        $2.89
+        Back to top
+
+    Returns an empty list if the expected "Purchased at ..." section isn't
+    found (e.g. the order isn't this receipt-style template at all).
+    """
+    marker = "Purchased at"
+    idx = text.find(marker)
+    if idx == -1:
+        return []
+
+    lines = [line.strip() for line in text[idx:].split("\n") if line.strip()]
+    lines = lines[1:]  # drop the "Purchased at ... Market" line itself
+
+    items: list[AmazonLineItem] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line == "Back to top" or line.startswith("English"):
+            break
+        if line.startswith("$"):
+            i += 1
+            continue
+        name = line
+        i += 1
+        price: Decimal | None = None
+        while i < len(lines) and lines[i].startswith("$"):
+            if price is None:
+                price = _parse_price(lines[i])
+            i += 1
+        if price is not None:
+            items.append(AmazonLineItem(name=name, price=price))
+
+    return items
+
+
 class AmazonEnrichmentProvider:
     """Enrichment provider that scrapes Amazon order history.
 
@@ -578,13 +624,14 @@ class AmazonEnrichmentProvider:
 
         with sync_playwright() as p:
             # Real Chrome (channel="chrome") is far less likely to be trapped in
-            # Amazon's signin loop than Playwright's bundled Chromium.  Opt in
-            # with AMAZON_BROWSER_CHANNEL=chrome; defaults to the bundled build.
+            # Amazon's signin loop than Playwright's bundled Chromium, so it's
+            # the default whenever it's installed. Override with
+            # AMAZON_BROWSER_CHANNEL (empty string forces the bundled build).
             context = p.chromium.launch_persistent_context(
                 user_data_dir=str(profile_dir),
                 headless=False,
                 viewport={"width": 1280, "height": 900},
-                channel=os.getenv("AMAZON_BROWSER_CHANNEL") or None,
+                channel=resolve_browser_channel("AMAZON_BROWSER_CHANNEL"),
                 args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
             )
             context.add_init_script(
@@ -636,6 +683,23 @@ class AmazonEnrichmentProvider:
                     page, first_day, last_day, cache_dir=cache_dir,
                 )
 
+                # Some order types (e.g. Whole Foods Market pickup/delivery)
+                # render through a different template than the standard
+                # order-history card, so the normal item-name selectors find
+                # nothing and we fall back to a generic "Amazon order"
+                # placeholder. Those orders' real item names are available
+                # on Amazon's plain-text print-summary page regardless of
+                # order type, so re-fetch from there instead of leaving the
+                # placeholder (which would otherwise block item-level
+                # categorization entirely).
+                for order in orders:
+                    if len(order.items) == 1 and order.items[0].name == "Amazon order":
+                        better_items = self._fetch_items_from_print_summary(
+                            page, order.order_id
+                        )
+                        if better_items:
+                            order.items = better_items
+
             finally:
                 # Persist the (possibly rotated) session back to the snapshot so
                 # subsequent runs keep working without a fresh interactive login.
@@ -648,6 +712,32 @@ class AmazonEnrichmentProvider:
                 context.close()
 
         return orders
+
+    def _fetch_items_from_print_summary(
+        self, page: Page, order_id: str,  # noqa: F821
+    ) -> list[AmazonLineItem]:
+        """Fetch real item names/prices from Amazon's plain-text print-summary page.
+
+        Some order types (Whole Foods Market pickup/delivery in particular)
+        render through a different template on the order-history list page,
+        where the normal product-title selectors find nothing. The print
+        summary page lists each item's name followed by its price as plain
+        text regardless of order type, so use it as a fallback when the
+        main scrape yields no real item name.
+        """
+        url = (
+            "https://www.amazon.com/gp/css/summary/print.html"
+            f"/ref=oh_aui_detail_o00?orderID={order_id}"
+        )
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+            page.wait_for_timeout(1000)
+            text = page.evaluate("document.body.innerText")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not fetch print summary for %s: %s", order_id, exc)
+            return []
+
+        return _parse_print_summary_items(text)
 
     def _needs_login(self, page: "Page") -> bool:  # noqa: F821
         """Check if the current page is an Amazon auth/challenge page.

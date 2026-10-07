@@ -21,14 +21,14 @@ from click.testing import CliRunner
 
 from expense_tracker.cli import cli
 from expense_tracker.enrichment.amazon import (
-    AMOUNT_TOLERANCE,
     DATE_PROXIMITY_DAYS,
     AmazonLineItem,
     AmazonOrder,
-    build_enrichment_data,
-    match_orders_to_transactions,
     _parse_date,
     _parse_price,
+    _parse_print_summary_items,
+    build_enrichment_data,
+    match_orders_to_transactions,
 )
 from expense_tracker.enrichment.cache import (
     EnrichmentData,
@@ -37,7 +37,6 @@ from expense_tracker.enrichment.cache import (
     read_cache_file,
     write_cache_file,
 )
-
 
 # ===========================================================================
 # Fixtures
@@ -659,6 +658,46 @@ class TestPriceParsing:
         assert _parse_price("   ") == Decimal("0")
 
 
+class TestParsePrintSummaryItems:
+    """Tests for _parse_print_summary_items: the plain-text fallback parser
+    for order types (e.g. Whole Foods Market pickup/delivery) whose
+    order-history card has no matching product-title selectors.
+    """
+
+    def test_parses_items_with_duplicated_price_lines(self) -> None:
+        text = (
+            "Order Summary\n"
+            "Order placed September 4, 2026  Order # 113-0000000-0000000\n"
+            "Purchased at Whole Foods Market\n"
+            "Widget A, 1.0 OZ\n"
+            "$2.89\n"
+            "$2.89\n"
+            "Widget B, 7 OZ\n"
+            "$12.49\n"
+            "$12.49\n"
+            "Back to top\n"
+            "English  United States\n"
+        )
+        items = _parse_print_summary_items(text)
+        assert [(i.name, i.price) for i in items] == [
+            ("Widget A, 1.0 OZ", Decimal("2.89")),
+            ("Widget B, 7 OZ", Decimal("12.49")),
+        ]
+
+    def test_parses_items_with_single_price_line(self) -> None:
+        text = (
+            "Purchased at Whole Foods Market\n"
+            "PREPARED FOODS Hot Bar\n"
+            "$5.16\n"
+            "Back to top\n"
+        )
+        items = _parse_print_summary_items(text)
+        assert items == [AmazonLineItem(name="PREPARED FOODS Hot Bar", price=Decimal("5.16"))]
+
+    def test_no_purchased_at_marker_returns_empty(self) -> None:
+        assert _parse_print_summary_items("Order Summary\nGrand Total: $5.00\n") == []
+
+
 # ===========================================================================
 # Provider registry tests
 # ===========================================================================
@@ -745,7 +784,6 @@ class TestEnrichCLI:
         from expense_tracker.models import (
             AccountConfig,
             AppConfig,
-            MerchantRule,
             PipelineResult,
             Transaction,
         )

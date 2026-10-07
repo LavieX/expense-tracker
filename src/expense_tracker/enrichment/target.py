@@ -27,13 +27,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+
+from expense_tracker.enrichment.browser import resolve_browser_channel
 
 logger = logging.getLogger(__name__)
 
@@ -835,7 +836,7 @@ def scrape_target_orders(
             user_data_dir=str(profile_dir),
             headless=headless,
             viewport={"width": 1280, "height": 900},
-            channel=os.getenv("TARGET_BROWSER_CHANNEL") or None,
+            channel=resolve_browser_channel("TARGET_BROWSER_CHANNEL"),
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
         )
         context.add_init_script(
