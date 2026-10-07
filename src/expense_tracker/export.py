@@ -166,7 +166,11 @@ def patch_csv_rows(
 # ---------------------------------------------------------------------------
 
 
-def print_summary(pipeline_result: PipelineResult, month: str) -> None:
+def print_summary(
+    pipeline_result: PipelineResult,
+    month: str,
+    categories: list[dict] | None = None,
+) -> None:
     """Print a human-readable processing summary to stdout.
 
     The summary includes:
@@ -183,6 +187,11 @@ def print_summary(pipeline_result: PipelineResult, month: str) -> None:
         pipeline_result: The :class:`~expense_tracker.models.PipelineResult`
             from a completed pipeline run.
         month: Target month as ``"YYYY-MM"`` string, used in the header.
+        categories: The category taxonomy (as loaded from
+            ``categories.toml``), used to tell a categorized-but-blank-
+            subcategory transaction apart from one in a category that has
+            no subcategories at all (e.g. "Insurance"). When omitted, every
+            category is treated as expected to have one.
     """
     txns = pipeline_result.transactions
 
@@ -213,6 +222,21 @@ def print_summary(pipeline_result: PipelineResult, month: str) -> None:
     uncategorized_count = len(uncategorized)
 
     cat_pct = categorized_count / active_count * 100 if active_count > 0 else 0.0
+
+    # --- Missing subcategory (categorized but with a blank subcategory,
+    # for a category that's expected to have one) ---
+    no_subcategory_cats = {
+        c["name"] for c in (categories or []) if not c.get("subcategories")
+    }
+    missing_subcategory_count = sum(
+        1
+        for t in categorized
+        if not t.subcategory.strip() and t.category not in no_subcategory_cats
+    )
+    if missing_subcategory_count > 0:
+        pipeline_result.warnings.append(
+            f"{missing_subcategory_count} transaction(s) categorized but missing a subcategory"
+        )
 
     # --- Top uncategorized merchants ---
     uncat_merchant_amount: defaultdict[str, Decimal] = defaultdict(Decimal)

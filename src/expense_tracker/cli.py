@@ -167,7 +167,7 @@ def process(month: str, no_llm: bool, verbose: bool, debug: bool) -> None:
         sys.exit(1)
 
     # Print summary
-    print_summary(pipeline_result, month)
+    print_summary(pipeline_result, month, categories=categories)
 
 
 @cli.command()

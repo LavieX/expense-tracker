@@ -451,6 +451,43 @@ class TestPrintSummary:
         # Only 1 non-transfer, and it is categorized -> 100%
         assert "Categorized: 1 / 1 (100.0%)" in output
 
+    def test_missing_subcategory_warning(self, capsys):
+        """Categorized transactions with a blank subcategory are flagged."""
+        txns = [
+            _make_txn(category="Shopping", subcategory="", row_ordinal=0),
+            _make_txn(category="Shopping", subcategory="Electronics", row_ordinal=1),
+        ]
+        result = self._make_pipeline_result(transactions=txns)
+        print_summary(result, "2026-01")
+        output = capsys.readouterr().out
+
+        assert "1 transaction(s) categorized but missing a subcategory" in output
+
+    def test_missing_subcategory_ignores_category_with_no_subcategories(self, capsys):
+        """A category that structurally has no subcategories (per
+        categories.toml, e.g. "Insurance") isn't flagged as missing one.
+        """
+        txns = [_make_txn(category="Insurance", subcategory="", row_ordinal=0)]
+        result = self._make_pipeline_result(transactions=txns)
+        categories = [
+            {"name": "Insurance", "subcategories": []},
+            {"name": "Shopping", "subcategories": ["Electronics", "General"]},
+        ]
+        print_summary(result, "2026-01", categories=categories)
+        output = capsys.readouterr().out
+
+        assert "missing a subcategory" not in output
+
+    def test_no_missing_subcategory_no_warning(self, capsys):
+        """When every categorized transaction has a subcategory, no warning
+        is added."""
+        txns = [_make_txn(category="Shopping", subcategory="Electronics", row_ordinal=0)]
+        result = self._make_pipeline_result(transactions=txns)
+        print_summary(result, "2026-01")
+        output = capsys.readouterr().out
+
+        assert "missing a subcategory" not in output
+
     def test_top_uncategorized_merchants(self, capsys):
         """Top uncategorized merchants are listed with count and total."""
         txns = [
