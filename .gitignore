@@ -61,7 +61,10 @@ config.toml
 !.beads/identity.toml
 
 # Machine-local (absolute-path symlinks into ~/.gc cache)
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/monthly-close/
 
 # Real financial data / ad-hoc report generators
 reports/
