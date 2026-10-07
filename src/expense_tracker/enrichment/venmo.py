@@ -1,13 +1,18 @@
 """Venmo transaction enrichment provider.
 
-Scrapes Venmo web transaction history to extract the memo/note for each
-transaction, then matches to bank transactions (Elevations checking) by
-date and amount.
+Logs into Venmo (browser-based, since 2FA/MFA needs a real browser), then
+reads transaction history directly from Venmo's own JSON API -- the same
+``/api/stories`` endpoint its web app's "Load More" button calls -- rather
+than scraping the DOM. The DOM approach proved unreliable: CSS-in-JS class
+names are rehashed on every deploy, the feed is manually paginated (a "Load
+More" click, not infinite scroll), and relative dates ("17d") don't match a
+calendar format. The API returns a stable native id, an ISO date, a signed
+amount, the memo, and sender/receiver, paged via a ``nextId`` cursor.
 
-Venmo transactions appear in the bank statement as generic
-"VENMO TYPE: PAYMENT..." entries.  This enrichment replaces the generic
-description with the actual Venmo memo (e.g. "Babysitter", "Hockey",
-"Dinner split") so the transaction can be properly categorized.
+Bank transactions from Elevations appear as generic "VENMO TYPE: PAYMENT..."
+entries. This enrichment replaces the generic description with the actual
+Venmo memo (e.g. "Babysitter", "Hockey", "Dinner split") so the transaction
+can be properly categorized.
 
 Two Venmo accounts are supported:
 - Colleen's: colleentenedios@gmail.com
@@ -18,11 +23,8 @@ Uses persistent browser profiles so "Remember Me" / device trust persists.
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -32,11 +34,12 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 VENMO_LOGIN_URL = "https://venmo.com/account/sign-in"
-VENMO_STATEMENTS_URL = "https://account.venmo.com/statements"
+VENMO_PROFILE_API = "https://account.venmo.com/api/user/profile"
+VENMO_STORIES_API = "https://account.venmo.com/api/stories"
 
-# KeePass entry titles for the two accounts
+# Proton Pass entry titles for the two accounts.
 VENMO_ACCOUNTS = [
-    {"label": "colleen", "entry_title": "Venmo", "url": "https://venmo.com"},
+    {"label": "colleen", "entry_title": "Venmo (Colleen)", "url": "https://venmo.com"},
     {"label": "lavie", "entry_title": "Venmo (Lavie)", "url": "https://id.venmo.com"},
 ]
 
@@ -56,18 +59,29 @@ class VenmoTransaction:
     account_label: str
 
 
-def _is_logged_in(page) -> bool:
-    """Check if we're on an authenticated Venmo page."""
-    url = page.url.lower()
-    return any(kw in url for kw in [
-        "account.venmo.com", "venmo.com/account",
-        "venmo.com/home", "venmo.com/statements",
-    ]) and "sign-in" not in url
+def _is_logged_in(context_or_page) -> bool:
+    """Check whether the current browser session is authenticated.
+
+    DOM/URL heuristics proved unreliable: Venmo's client router can render
+    a logged-out "sign in to pay this person" prompt on a URL that looks
+    authenticated, and a bare-domain login page shows no password field
+    until the user starts interacting with it. The profile API is the one
+    unambiguous signal -- 200 means authenticated, 401 means not -- and
+    it's the same call the real scrape needs to make anyway.
+
+    Accepts either a Playwright ``Page`` or ``BrowserContext``.
+    """
+    context = getattr(context_or_page, "context", context_or_page)
+    try:
+        resp = context.request.get(VENMO_PROFILE_API)
+        return resp.status == 200
+    except Exception:  # noqa: BLE001
+        return False
 
 
-def _is_login_page(page) -> bool:
-    url = page.url.lower()
-    return "sign-in" in url or "login" in url or "auth" in url
+def _is_login_page(context_or_page) -> bool:
+    """Return True if we need to log in (the inverse of :func:`_is_logged_in`)."""
+    return not _is_logged_in(context_or_page)
 
 
 def scrape_venmo_transactions(
@@ -103,14 +117,12 @@ def scrape_venmo_transactions(
 
         try:
             from expense_tracker.download.base import get_credentials
-            username, password = get_credentials(
-                entry_title=acct["entry_title"],
-                url=acct.get("url", ""),
-            )
+            username, password = get_credentials(entry_title=acct["entry_title"])
         except Exception as exc:
-            # Credentials may be unavailable when no KeePass/KPX backend is
-            # configured.  Fall back to the persisted browser session; if it
-            # has expired, the login wait below lets an operator sign in.
+            # Credentials may be unavailable (pass-cli not installed/logged
+            # in, or the item was renamed). Fall back to the persisted
+            # browser session; if it has expired, the login wait below lets
+            # an operator sign in.
             logger.warning(
                 "Could not get credentials for Venmo (%s): %s. "
                 "Falling back to saved browser session.",
@@ -132,7 +144,8 @@ def scrape_venmo_transactions(
 
             try:
                 txns = _scrape_account(
-                    page, username, password, label, year_int, mon_int
+                    page, username, password, label, year_int, mon_int,
+                    login_url=acct.get("url"),
                 )
                 all_transactions.extend(txns)
                 logger.info(
@@ -148,12 +161,13 @@ def scrape_venmo_transactions(
 
 def _scrape_account(
     page, username: str, password: str, label: str,
-    year: int, month: int,
+    year: int, month: int, login_url: str | None = None,
 ) -> list[VenmoTransaction]:
-    """Scrape one Venmo account's transactions for the given month."""
+    """Log into one Venmo account and fetch its transactions via the API."""
 
-    # Navigate to statements page
-    page.goto(VENMO_STATEMENTS_URL, wait_until="domcontentloaded", timeout=30_000)
+    page.goto(
+        login_url or VENMO_LOGIN_URL, wait_until="domcontentloaded", timeout=30_000
+    )
     time.sleep(3)
 
     # Check if we need to log in
@@ -199,250 +213,128 @@ def _scrape_account(
         else:
             raise RuntimeError(f"Venmo ({label}) login timed out.")
 
-        # Navigate to statements after login
-        page.goto(VENMO_STATEMENTS_URL, wait_until="domcontentloaded", timeout=30_000)
-        time.sleep(3)
+    external_id = _fetch_own_external_id(page.context)
+    if not external_id:
+        logger.warning("Venmo (%s): could not resolve own account id.", label)
+        return []
 
-    # Try to download CSV via the statements page
-    transactions = _download_statement_csv(page, label, year, month)
-
-    if not transactions:
-        # Fallback: scrape from the transaction feed
-        transactions = _scrape_transaction_feed(page, label, year, month)
-
-    return transactions
-
-
-def _download_statement_csv(
-    page, label: str, year: int, month: int,
-) -> list[VenmoTransaction]:
-    """Try to download the CSV statement for the given month."""
     month_start = date(year, month, 1)
     if month == 12:
         month_end = date(year + 1, 1, 1) - timedelta(days=1)
     else:
         month_end = date(year, month + 1, 1) - timedelta(days=1)
 
-    # Look for statement download options on the page
-    # Venmo statements page has date selectors and download buttons
-    page_text = page.evaluate("document.body.innerText.substring(0, 3000)")
-
-    # Try to find and click CSV download
-    # Look for the month's statement or a date range selector
-    csv_link = page.query_selector(
-        'a:has-text("CSV"), '
-        'button:has-text("CSV"), '
-        'a:has-text("Download"), '
-        'button:has-text("Download")'
-    )
-
-    if csv_link:
-        # Try to get the CSV content
-        try:
-            with page.expect_download(timeout=15000) as dl_info:
-                csv_link.click()
-            dl = dl_info.value
-            content = dl.path().read_text(encoding="utf-8")
-            return _parse_venmo_csv(content, label, month_start, month_end)
-        except Exception:
-            pass
-
-    logger.info("Venmo (%s): No direct CSV download found, trying feed scrape.", label)
-    return []
+    return _fetch_stories(page.context, external_id, label, month_start, month_end)
 
 
-def _scrape_transaction_feed(
-    page, label: str, year: int, month: int,
+def _fetch_own_external_id(context) -> str | None:
+    """Fetch the signed-in user's own Venmo id via the profile API.
+
+    Needed to address ``/api/stories``, which takes the viewer's own id as
+    an ``externalId`` query parameter.
+    """
+    try:
+        resp = context.request.get(VENMO_PROFILE_API)
+        if resp.status != 200:
+            return None
+        return resp.json().get("id")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not fetch Venmo profile: %s", exc)
+        return None
+
+
+def _fetch_stories(
+    context, external_id: str, label: str, month_start: date, month_end: date,
+    max_pages: int = 50,
 ) -> list[VenmoTransaction]:
-    """Scrape transactions from the Venmo transaction feed/history."""
-    month_start = date(year, month, 1)
-    if month == 12:
-        month_end = date(year + 1, 1, 1) - timedelta(days=1)
-    else:
-        month_end = date(year, month + 1, 1) - timedelta(days=1)
-
-    # Navigate to transaction history
-    page.goto("https://account.venmo.com/activity", wait_until="domcontentloaded", timeout=30_000)
-    time.sleep(3)
-
+    """Page through ``/api/stories`` (newest first), collecting transactions
+    within ``[month_start, month_end]`` and stopping once stories age past
+    ``month_start``.
+    """
     transactions: list[VenmoTransaction] = []
+    next_id: str | None = None
 
-    # Scroll and collect transactions
-    # Venmo's feed shows transactions with date, amount, note, and participants
-    for scroll_attempt in range(20):
-        entries = page.evaluate(r'''() => {
-            const results = [];
-            // Look for transaction items in the feed
-            const items = document.querySelectorAll(
-                '[data-testid*="transaction"], ' +
-                '[class*="transaction"], ' +
-                '[class*="story"], ' +
-                'div[role="listitem"]'
-            );
-            for (const item of items) {
-                const text = item.innerText.trim();
-                results.push(text.substring(0, 300));
-            }
-            return results;
-        }''')
+    for _page_num in range(max_pages):
+        url = f"{VENMO_STORIES_API}?feedType=me&externalId={external_id}"
+        if next_id:
+            url += f"&nextId={next_id}"
 
-        if entries:
-            for entry_text in entries:
-                txn = _parse_feed_entry(entry_text, label, month_start, month_end)
-                if txn and txn.transaction_id not in {t.transaction_id for t in transactions}:
-                    transactions.append(txn)
+        resp = context.request.get(url)
+        if resp.status != 200:
+            break
 
-        # Check if we've scrolled past our target month
-        # (Venmo shows newest first, so once we see dates before our month, stop)
-        if entries:
-            last_text = entries[-1].lower()
-            # Simple heuristic - if we see dates from before our month, stop
-            for prev_month in range(month - 1, 0, -1):
-                month_name = date(year, prev_month, 1).strftime("%B").lower()
-                if month_name in last_text:
-                    logger.debug("Reached %s in feed, stopping scroll.", month_name)
-                    return transactions
+        data = resp.json()
+        stories = data.get("stories", [])
+        if not stories:
+            break
 
-        # Scroll down for more
-        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        time.sleep(2)
+        reached_before_month = False
+        for story in stories:
+            story_date = _parse_story_date(story.get("date", ""))
+            if story_date is None:
+                continue
+            if story_date < month_start:
+                reached_before_month = True
+                continue
+            if story_date > month_end:
+                continue
+            txn = _story_to_transaction(story, label, story_date)
+            if txn:
+                transactions.append(txn)
+
+        if reached_before_month:
+            break
+
+        next_id = data.get("nextId")
+        if not next_id:
+            break
 
     return transactions
 
 
-def _parse_feed_entry(
-    text: str, label: str, month_start: date, month_end: date
+def _parse_story_date(date_str: str) -> date | None:
+    try:
+        return datetime.fromisoformat(date_str).date()
+    except ValueError:
+        return None
+
+
+def _story_to_transaction(
+    story: dict, label: str, txn_date: date,
 ) -> VenmoTransaction | None:
-    """Parse a single transaction entry from the Venmo feed text."""
-    # Venmo feed entries typically look like:
-    # "You paid Person Name\n$XX.XX\nMemo note\nJan 15"
-    # or "Person Name paid You\n$XX.XX\nMemo note\nJan 15"
-
-    lines = [l.strip() for l in text.split("\n") if l.strip()]
-    if len(lines) < 2:
+    """Convert one ``/api/stories`` entry into a :class:`VenmoTransaction`."""
+    # Observed format is e.g. "- $1.00" -- a space between the sign and the
+    # "$", which trips up Decimal() if not stripped along with "$" and ",".
+    cleaned = story.get("amount", "").replace("$", "").replace(",", "").replace(" ", "")
+    try:
+        amount = Decimal(cleaned)
+    except Exception:  # noqa: BLE001
+        return None
+    if amount == 0:
         return None
 
-    # Try to extract amount
-    amount = None
-    for line in lines:
-        m = re.search(r"\$[\d,]+\.?\d*", line)
-        if m:
-            amount = Decimal(m.group().replace("$", "").replace(",", ""))
-            break
+    title = story.get("title") or {}
+    sender = title.get("sender") or {}
+    receiver = title.get("receiver") or {}
 
-    if amount is None:
-        return None
+    if amount < 0:
+        payer, payee, txn_type = "You", receiver.get("displayName", ""), "Payment"
+    else:
+        payer, payee, txn_type = sender.get("displayName", ""), "You", "Charge"
 
-    # Try to extract date
-    txn_date = None
-    for line in lines:
-        for fmt in ["%b %d", "%b %d, %Y", "%B %d", "%B %d, %Y"]:
-            try:
-                parsed = datetime.strptime(line.strip(), fmt)
-                if parsed.year == 1900:  # No year in format
-                    parsed = parsed.replace(year=month_start.year)
-                txn_date = parsed.date()
-                break
-            except ValueError:
-                continue
-        if txn_date:
-            break
-
-    if txn_date is None or txn_date < month_start or txn_date > month_end:
-        return None
-
-    # Extract note/memo (usually the line that isn't a date, amount, or payer info)
-    note = ""
-    payer = ""
-    payee = ""
-    txn_type = "Payment"
-    for line in lines:
-        lower = line.lower()
-        if "you paid" in lower:
-            txn_type = "Payment"
-            payee = line.split("paid")[-1].strip() if "paid" in lower else ""
-            payer = "You"
-        elif "paid you" in lower:
-            txn_type = "Charge"
-            payer = line.split("paid")[0].strip()
-            payee = "You"
-        elif "charged" in lower:
-            txn_type = "Charge"
-        elif not re.search(r"\$[\d,]+\.?\d*", line) and not re.match(r"^[A-Z][a-z]{2}\s+\d", line):
-            if line and len(line) > 1 and line not in (payer, payee):
-                note = line
+    note = (story.get("note") or {}).get("content", "")
+    story_id = story.get("id") or f"{txn_date.isoformat()}-{amount}"
 
     return VenmoTransaction(
-        transaction_id=f"venmo-{label}-{txn_date.isoformat()}-{amount}",
+        transaction_id=f"venmo-{label}-{story_id}",
         date=txn_date,
-        amount=amount,
+        amount=abs(amount),
         note=note,
         payer=payer,
         payee=payee,
         transaction_type=txn_type,
         account_label=label,
     )
-
-
-def _parse_venmo_csv(
-    content: str, label: str, month_start: date, month_end: date,
-) -> list[VenmoTransaction]:
-    """Parse a Venmo CSV export into VenmoTransaction objects."""
-    transactions: list[VenmoTransaction] = []
-
-    reader = csv.DictReader(io.StringIO(content))
-    for row in reader:
-        # Venmo CSV fields vary, but common ones:
-        # ID, Datetime, Type, Status, Note, From, To, Amount (total/fee/etc)
-        try:
-            # Try multiple date field names
-            date_str = row.get("Datetime") or row.get("Date") or row.get("datetime") or ""
-            if not date_str:
-                continue
-
-            # Parse date (Venmo uses ISO format or MM/DD/YYYY)
-            txn_date = None
-            for fmt in ["%Y-%m-%dT%H:%M:%S", "%m/%d/%Y", "%Y-%m-%d"]:
-                try:
-                    txn_date = datetime.strptime(date_str.split("T")[0] if "T" in date_str else date_str, fmt.split("T")[0]).date()
-                    break
-                except ValueError:
-                    continue
-
-            if txn_date is None or txn_date < month_start or txn_date > month_end:
-                continue
-
-            # Amount
-            amt_str = (
-                row.get("Amount (total)") or row.get("Amount") or
-                row.get("amount") or "0"
-            )
-            amt_str = amt_str.replace("$", "").replace(",", "").replace("+", "").replace(" ", "")
-            if not amt_str or amt_str == "0":
-                continue
-            amount = Decimal(amt_str)
-
-            note = row.get("Note") or row.get("note") or row.get("Description") or ""
-            payer = row.get("From") or row.get("from") or ""
-            payee = row.get("To") or row.get("to") or ""
-            txn_type = row.get("Type") or row.get("type") or "Payment"
-            txn_id = row.get("ID") or row.get("id") or f"{txn_date}-{amount}"
-
-            transactions.append(VenmoTransaction(
-                transaction_id=f"venmo-{label}-{txn_id}",
-                date=txn_date,
-                amount=abs(amount),
-                note=note.strip(),
-                payer=payer.strip(),
-                payee=payee.strip(),
-                transaction_type=txn_type.strip(),
-                account_label=label,
-            ))
-        except Exception as exc:
-            logger.debug("Skipped Venmo CSV row: %s", exc)
-            continue
-
-    return transactions
 
 
 def match_venmo_to_bank(
@@ -529,8 +421,13 @@ def enrich_venmo(
     matches = match_venmo_to_bank(venmo_txns, transactions)
 
     cache_dir.mkdir(parents=True, exist_ok=True)
+    bank_txn_by_id = {t["transaction_id"]: t for t in transactions}
 
     for match in matches:
+        bank_txn = bank_txn_by_id.get(match["bank_transaction_id"])
+        amount = bank_txn["amount"] if bank_txn else "0"
+        description = match["venmo_note"] or f"{match['venmo_payer']} / {match['venmo_payee']}"
+
         cache_file = cache_dir / f"{match['bank_transaction_id']}.json"
         cache_data = {
             "transaction_id": match["bank_transaction_id"],
@@ -541,6 +438,19 @@ def enrich_venmo(
             "venmo_type": match["venmo_type"],
             "venmo_account": match["venmo_account"],
             "matched_at": datetime.now().isoformat(),
+            # The pipeline's enrich stage only replaces a transaction's
+            # merchant/description when it finds an "items" list -- a
+            # single-item "split" renames the generic bank description to
+            # the actual Venmo memo so categorization rules can match it.
+            "items": [
+                {
+                    "name": description,
+                    "merchant": "Venmo",
+                    "description": description,
+                    "amount": amount,
+                    "quantity": 1,
+                }
+            ],
         }
         with open(cache_file, "w") as f:
             json.dump(cache_data, f, indent=2)

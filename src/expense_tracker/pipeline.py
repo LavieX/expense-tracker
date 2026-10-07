@@ -394,6 +394,8 @@ def _detect_retailer_source(retailer_hint: str, merchant: str) -> str:
         return "Amazon"
     if "TARGET" in merchant_upper:
         return "Target"
+    if "VENMO" in merchant_upper:
+        return "Venmo"
 
     return ""
 
