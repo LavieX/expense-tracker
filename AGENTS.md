@@ -58,6 +58,11 @@ src/expense_tracker/
     parsers/          # chase.py, capital_one.py, elevations.py + registry
     enrichment/       # amazon.py, target.py, venmo.py, cache.py + provider registry
     download/         # Playwright bank downloaders — NOT used (bot detection); manual
+    identity.py, db.py, history.py, budgeting.py, ingest.py, sync.py
+                      # Budget app core: identity keys, SQLite store, Sheet import,
+                      # rollover math, upload ingestion, monthly-close sync
+    web/              # Budget web app (FastAPI + HTMX), deployed to VM 140
+deploy/               # Dockerfile, compose, deploy.sh, backup.sh — see deploy/README.md
 tests/                # pytest; fixtures in tests/fixtures/, helpers in conftest.py
 docs/architecture.md  # The design document
 .pi/settings.json     # Project pi settings (requires project trust to load)
@@ -114,6 +119,13 @@ Scoped agent docs: read `src/AGENTS.md` before modifying application code and
 - Default LLM categorization shells out to the `claude` CLI subprocess
   (user's Max subscription, ~120s timeout per 80-txn batch). In tests, always
   inject a mock/`NullAdapter` — never invoke a real LLM.
+
+- **Budget app (http://budget.lab, VM 140) is the system of record since
+  2026-12-09**; the Google Sheet is kept for posterity. The server's
+  `/opt/budget/data/budget.db` is live data — never overwrite it
+  (`deploy.sh --seed-db` refuses to). Local `data/budget.db` is gitignored
+  real data, same rules as `output/`. Close a month into the app with
+  `expense db sync --month YYYY-MM`.
 
 ## Issue Tracking (Beads)
 
