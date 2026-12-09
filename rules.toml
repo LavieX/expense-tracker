@@ -18,6 +18,8 @@ patterns = [
     "AUTOMATIC PAYMENT - THANK",
     "TOBEY LAVIE TYPE: TRANSFER",
     "TO LOAN 0035",
+    # Rejected mobile check deposit reversal — offsets an excluded "Deposit by Check"
+    "MOBILE DEP REJ",
 ]
 
 [user_rules]
@@ -31,6 +33,10 @@ patterns = [
 "IRS TYPE: USATAXPYMT" = "Taxes:Federal"
 "IRS TREAS" = "Taxes:Federal"
 "FIRST WATCH" = "Food & Dining:Restaurants"
+"PAYPAL *NORTHLANDAL" = "Home & Garden:Kitchen"  # Nordic Ware (Northland Aluminum) bakeware
+"TUFF SHED" = "Home & Garden:Garden & Lawn"
+"SUMMIT COUNTY MOUNTAIN RE" = "Travel:Hotel/Lodging"
+"CATHERINECHAMBERLAIN.C" = "Gifts & Charity:Gifts"  # family photo session
 BROADCOM = "Food & Dining:Cafeteria"
 CVS = "Healthcare:Pharmacy"
 WELZIG = "Home & Garden:Home Services"
