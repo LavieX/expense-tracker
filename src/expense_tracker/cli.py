@@ -474,6 +474,11 @@ def enrich(
             for detail in enrich_result.unmatched_details:
                 click.echo(f"  - {detail}")
 
+        if enrich_result.warnings:
+            click.echo()
+            for warning in enrich_result.warnings:
+                click.echo(f"Warning: {warning}")
+
         if enrich_result.errors:
             click.echo()
             for err in enrich_result.errors:

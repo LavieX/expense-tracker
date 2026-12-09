@@ -1688,3 +1688,439 @@ class TestMultiAccountEnrichProvider:
         cache_data = read_cache_file(cache_file)
         assert cache_data is not None
         assert cache_data.account_label == "primary"
+
+
+# ===========================================================================
+# Scraper behavior against mocked Playwright pages
+# ===========================================================================
+
+
+def _order_card(text: str) -> MagicMock:
+    """Build a mock order-card element whose text is *text* and has no item rows."""
+    card = MagicMock()
+    card.inner_text.return_value = text
+    card.query_selector.return_value = None
+    card.query_selector_all.return_value = []
+    return card
+
+
+class _FakeOrderHistory:
+    """A mocked Playwright page serving paginated order-history card texts.
+
+    ``pages`` is a list of pages, each a list of card texts.  Clicking the
+    "next" button advances to the following page; the last page has no
+    next button.
+    """
+
+    def __init__(self, pages: list[list[str]]) -> None:
+        self.pages = pages
+        self.index = 0
+        self.page = MagicMock()
+        self.page.query_selector_all.side_effect = self._cards
+        self.page.query_selector.side_effect = self._next_button
+
+    def _cards(self, _selector: str) -> list[MagicMock]:
+        return [_order_card(text) for text in self.pages[self.index]]
+
+    def _next_button(self, _selector: str) -> MagicMock | None:
+        if self.index >= len(self.pages) - 1:
+            return None
+        button = MagicMock()
+        parent_li = button.evaluate_handle.return_value.as_element.return_value
+        parent_li.get_attribute.return_value = "a-last"
+        button.click.side_effect = self._advance
+        return button
+
+    def _advance(self) -> None:
+        self.index += 1
+
+    @property
+    def pages_visited(self) -> int:
+        return self.index + 1
+
+
+def _card_text(order_date: str, total: str, order_id: str) -> str:
+    return f"ORDER PLACED\n{order_date}\nTOTAL\n${total}\nORDER # {order_id}\nSome item"
+
+
+class TestScrapeAllPagesPagination:
+    """_scrape_all_pages stops once Amazon's newest-first list passes the month."""
+
+    def test_stops_once_page_is_older_than_first_day(self) -> None:
+        """A page whose oldest order predates the month ends pagination."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        history = _FakeOrderHistory(
+            [
+                [
+                    _card_text("December 2, 2026", "10.00", "111-0000000-0000001"),
+                    _card_text("November 20, 2026", "20.00", "111-0000000-0000002"),
+                ],
+                [
+                    _card_text("November 5, 2026", "30.00", "111-0000000-0000003"),
+                    _card_text("October 28, 2026", "40.00", "111-0000000-0000004"),
+                ],
+                [_card_text("October 1, 2026", "50.00", "111-0000000-0000005")],
+                [_card_text("September 1, 2026", "60.00", "111-0000000-0000006")],
+            ]
+        )
+
+        orders = AmazonEnrichmentProvider()._scrape_all_pages(
+            history.page, date(2026, 11, 1), date(2026, 11, 30)
+        )
+
+        assert [o.order_id for o in orders] == ["111-0000000-0000002", "111-0000000-0000003"]
+        assert history.pages_visited == 2
+
+    def test_continues_while_pages_are_within_or_after_month(self) -> None:
+        """Pages with only newer or in-range orders don't stop pagination."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        history = _FakeOrderHistory(
+            [
+                [_card_text("December 5, 2026", "10.00", "111-0000000-0000001")],
+                [_card_text("November 1, 2026", "20.00", "111-0000000-0000002")],
+            ]
+        )
+
+        orders = AmazonEnrichmentProvider()._scrape_all_pages(
+            history.page, date(2026, 11, 1), date(2026, 11, 30)
+        )
+
+        assert [o.order_id for o in orders] == ["111-0000000-0000002"]
+        assert history.pages_visited == 2
+
+    def test_continues_when_page_dates_unparseable(self) -> None:
+        """A page with no parseable order dates never stops pagination early."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        history = _FakeOrderHistory(
+            [
+                [_card_text("November 20, 2026", "20.00", "111-0000000-0000001")],
+                ["Garbled card without a date\nTOTAL $9.99"],
+                [
+                    _card_text("November 2, 2026", "30.00", "111-0000000-0000002"),
+                    _card_text("October 30, 2026", "40.00", "111-0000000-0000003"),
+                ],
+                [_card_text("October 1, 2026", "50.00", "111-0000000-0000004")],
+            ]
+        )
+
+        orders = AmazonEnrichmentProvider()._scrape_all_pages(
+            history.page, date(2026, 11, 1), date(2026, 11, 30)
+        )
+
+        assert [o.order_id for o in orders] == ["111-0000000-0000001", "111-0000000-0000002"]
+        assert history.pages_visited == 3
+
+    def test_scrape_page_orders_still_filters_to_range(self) -> None:
+        """_scrape_page_orders keeps its contract of returning only in-range orders."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        history = _FakeOrderHistory(
+            [
+                [
+                    _card_text("December 2, 2026", "10.00", "111-0000000-0000001"),
+                    _card_text("November 20, 2026", "20.00", "111-0000000-0000002"),
+                    _card_text("October 28, 2026", "40.00", "111-0000000-0000003"),
+                ]
+            ]
+        )
+
+        orders = AmazonEnrichmentProvider()._scrape_page_orders(
+            history.page, date(2026, 11, 1), date(2026, 11, 30)
+        )
+
+        assert [o.order_id for o in orders] == ["111-0000000-0000002"]
+
+
+_PRINT_SUMMARY_TEXT = (
+    "Order Summary\nPurchased at Whole Foods Market\n"
+    "Organic Bananas\n$1.99\n$1.99\nSparkling Water\n$4.50\n$4.50\nBack to top\n"
+)
+
+_PRINT_URL = "https://www.amazon.com/gp/css/summary/print.html?orderID=111-0000000-0000001"
+_CAPTCHA_URL = "https://www.amazon.com/errors/validateCaptcha"
+
+
+class _FakePrintSummaryPage:
+    """A mocked Playwright page for print-summary fetches.
+
+    Each ``goto`` serves the next ``(url, text)`` response from *responses*
+    (the last one repeats); an ``Exception`` entry makes ``goto`` raise.
+    """
+
+    def __init__(self, responses: list[tuple[str, str] | Exception]) -> None:
+        self.responses = responses
+        self.goto_calls: list[str] = []
+        self.url = "about:blank"
+        self.text = ""
+
+    def goto(self, url: str, **_kwargs: object) -> None:
+        self.goto_calls.append(url)
+        response = self.responses[min(len(self.goto_calls), len(self.responses)) - 1]
+        if isinstance(response, Exception):
+            raise response
+        self.url, self.text = response
+
+    def wait_for_timeout(self, _ms: int) -> None:
+        pass
+
+    def evaluate(self, _script: str) -> str:
+        return self.text
+
+
+class TestPrintSummaryHumanCheck:
+    """_fetch_items_from_print_summary handles challenge pages and logs failures."""
+
+    @pytest.mark.parametrize(
+        ("url", "text"),
+        [
+            (_CAPTCHA_URL, "Type the characters"),
+            ("https://www.amazon.com/ap/cvf/request?arb=x", "Verify it's you"),
+            ("https://www.amazon.com/ap/signin?openid=x", "Sign in"),
+            (_PRINT_URL, "Enter the characters you see below"),
+        ],
+    )
+    def test_challenge_waits_then_retries(
+        self, url: str, text: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A challenge page triggers a WARNING, a wait, and a re-navigation."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = _FakePrintSummaryPage([(url, text), (_PRINT_URL, _PRINT_SUMMARY_TEXT)])
+
+        with (
+            patch.object(provider, "_wait_for_login") as mock_wait,
+            caplog.at_level("WARNING", logger="expense_tracker.enrichment.amazon"),
+        ):
+            items = provider._fetch_items_from_print_summary(page, "111-0000000-0000001")
+
+        assert [i.name for i in items] == ["Organic Bananas", "Sparkling Water"]
+        assert len(page.goto_calls) == 2
+        mock_wait.assert_called_once()
+        assert mock_wait.call_args.kwargs["still_blocked"] == provider._is_human_check
+        assert any(
+            r.levelname == "WARNING" and "111-0000000-0000001" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_challenge_detected_even_when_goto_times_out(self) -> None:
+        """A stalled navigation onto a challenge page still triggers the wait."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = _FakePrintSummaryPage(
+            [TimeoutError("goto timed out"), (_PRINT_URL, _PRINT_SUMMARY_TEXT)]
+        )
+        page.url = _CAPTCHA_URL
+
+        with patch.object(provider, "_wait_for_login") as mock_wait:
+            items = provider._fetch_items_from_print_summary(page, "111-0000000-0000001")
+
+        mock_wait.assert_called_once()
+        assert len(items) == 2
+
+    def test_challenge_still_present_after_wait_gives_up(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """If the retry still lands on a challenge, return [] with a WARNING."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = _FakePrintSummaryPage([(_CAPTCHA_URL, "Enter the characters you see")])
+
+        with (
+            patch.object(provider, "_wait_for_login") as mock_wait,
+            caplog.at_level("WARNING", logger="expense_tracker.enrichment.amazon"),
+        ):
+            items = provider._fetch_items_from_print_summary(page, "111-0000000-0000001")
+
+        assert items == []
+        assert len(page.goto_calls) == 2
+        mock_wait.assert_called_once()
+        assert "still showing a verification page" in caplog.text
+
+    def test_wait_timeout_propagates(self) -> None:
+        """An unsolved challenge raises TimeoutError so the caller can stop retrying."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = _FakePrintSummaryPage([(_CAPTCHA_URL, "Enter the characters you see")])
+
+        with (
+            patch.object(provider, "_wait_for_login", side_effect=TimeoutError("too slow")),
+            pytest.raises(TimeoutError),
+        ):
+            provider._fetch_items_from_print_summary(page, "111-0000000-0000001")
+
+    def test_navigation_failure_logged_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A failed fetch (no challenge) logs a WARNING naming the order and returns []."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = _FakePrintSummaryPage([RuntimeError("net::ERR_CONNECTION_RESET")])
+
+        with (
+            patch.object(provider, "_wait_for_login") as mock_wait,
+            caplog.at_level("WARNING", logger="expense_tracker.enrichment.amazon"),
+        ):
+            items = provider._fetch_items_from_print_summary(page, "111-0000000-0000001")
+
+        assert items == []
+        mock_wait.assert_not_called()
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings
+        assert "111-0000000-0000001" in warnings[0].getMessage()
+
+    def test_unparseable_summary_logged_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A summary page with no parseable items logs a WARNING naming the order."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = _FakePrintSummaryPage([(_PRINT_URL, "Order Summary\nGrand Total: $5.00\n")])
+
+        with caplog.at_level("WARNING", logger="expense_tracker.enrichment.amazon"):
+            items = provider._fetch_items_from_print_summary(page, "111-0000000-0000001")
+
+        assert items == []
+        assert any(
+            r.levelname == "WARNING" and "111-0000000-0000001" in r.getMessage()
+            for r in caplog.records
+        )
+
+
+class TestWaitForLoginStillBlocked:
+    """_wait_for_login keeps waiting while the still_blocked predicate holds."""
+
+    def test_waits_until_predicate_clears(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A logged-in session on a captcha page isn't treated as cleared."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        monkeypatch.setenv("AMAZON_LOGIN_TIMEOUT", "60")
+        provider = AmazonEnrichmentProvider()
+        page = MagicMock()
+        checks = iter([True, True, False, False])
+
+        with patch.object(provider, "_logged_in", return_value=True):
+            provider._wait_for_login(page, still_blocked=lambda _p: next(checks))
+
+        # Two blocked polls (1 s waits each), then cleared + 1.5 s confirmation.
+        waits = [c.args[0] for c in page.wait_for_timeout.call_args_list]
+        assert waits == [1000, 1000, 1500]
+
+    def test_times_out_when_predicate_never_clears(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An unsolved challenge eventually raises TimeoutError."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        monkeypatch.setenv("AMAZON_LOGIN_TIMEOUT", "0")
+        provider = AmazonEnrichmentProvider()
+
+        with (
+            patch.object(provider, "_logged_in", return_value=True),
+            pytest.raises(TimeoutError),
+        ):
+            provider._wait_for_login(MagicMock(), still_blocked=lambda _p: True)
+
+
+class TestPlaceholderReporting:
+    """Orders left with placeholder item names are surfaced in the result."""
+
+    @patch("expense_tracker.enrichment.amazon.AmazonEnrichmentProvider._scrape_orders")
+    def test_placeholder_orders_reported_in_warnings(
+        self, mock_scrape: MagicMock, tmp_path: Path
+    ) -> None:
+        """enrich_multi_account warns with the count and IDs of placeholder orders."""
+        from expense_tracker.enrichment.amazon import (
+            PLACEHOLDER_ITEM_NAME,
+            AmazonEnrichmentProvider,
+        )
+        from expense_tracker.models import AmazonAccountConfig
+
+        mock_scrape.return_value = [
+            AmazonOrder(
+                order_id="111-1111111-1111111",
+                order_date=date(2026, 11, 5),
+                order_total=Decimal("50.00"),
+                items=[AmazonLineItem(name=PLACEHOLDER_ITEM_NAME, price=Decimal("50.00"))],
+            ),
+            AmazonOrder(
+                order_id="222-2222222-2222222",
+                order_date=date(2026, 11, 6),
+                order_total=Decimal("10.00"),
+                items=[AmazonLineItem(name="Book", price=Decimal("10.00"))],
+            ),
+        ]
+
+        result = AmazonEnrichmentProvider().enrich_multi_account(
+            month="2026-11",
+            root=tmp_path,
+            amazon_accounts=[AmazonAccountConfig(label="primary")],
+            transactions=[],
+        )
+
+        assert len(result.warnings) == 1
+        assert result.warnings[0].startswith("1 Amazon order(s)")
+        assert "111-1111111-1111111" in result.warnings[0]
+        assert "222-2222222-2222222" not in result.warnings[0]
+
+    @patch("expense_tracker.enrichment.amazon.AmazonEnrichmentProvider._scrape_orders")
+    def test_no_warning_when_all_items_named(self, mock_scrape: MagicMock, tmp_path: Path) -> None:
+        """No placeholder warning when every order has real item names."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+        from expense_tracker.models import AmazonAccountConfig
+
+        mock_scrape.return_value = [
+            AmazonOrder(
+                order_id="222-2222222-2222222",
+                order_date=date(2026, 11, 6),
+                order_total=Decimal("10.00"),
+                items=[AmazonLineItem(name="Book", price=Decimal("10.00"))],
+            ),
+        ]
+
+        result = AmazonEnrichmentProvider().enrich_multi_account(
+            month="2026-11",
+            root=tmp_path,
+            amazon_accounts=[AmazonAccountConfig(label="primary")],
+            transactions=[],
+        )
+
+        assert result.warnings == []
+
+    @patch("expense_tracker.enrichment.amazon.AmazonEnrichmentProvider.enrich_multi_account")
+    @patch("expense_tracker.pipeline.run")
+    @patch("expense_tracker.config.load_rules")
+    @patch("expense_tracker.config.load_categories")
+    @patch("expense_tracker.config.load_config")
+    def test_cli_prints_enrichment_warnings(
+        self,
+        mock_load_config: MagicMock,
+        mock_load_categories: MagicMock,
+        mock_load_rules: MagicMock,
+        mock_pipeline_run: MagicMock,
+        mock_enrich: MagicMock,
+        runner: CliRunner,
+    ) -> None:
+        """``expense enrich`` shows EnrichmentResult.warnings in its summary."""
+        from expense_tracker.enrichment import EnrichmentResult
+        from expense_tracker.models import AppConfig, PipelineResult
+
+        mock_load_config.return_value = AppConfig(enrichment_cache_dir="enrichment-cache")
+        mock_load_categories.return_value = []
+        mock_load_rules.return_value = []
+        mock_pipeline_run.return_value = PipelineResult(transactions=[])
+        mock_enrich.return_value = EnrichmentResult(
+            orders_found=1,
+            warnings=["1 Amazon order(s) still have placeholder item names"],
+        )
+
+        result = runner.invoke(
+            cli,
+            ["enrich", "--month", "2026-11", "--source", "amazon"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Warning: 1 Amazon order(s) still have placeholder item names" in result.output

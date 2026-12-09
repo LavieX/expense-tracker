@@ -14,8 +14,9 @@ Design decisions:
 - **Conservative matching**: Orders are matched to transactions only when
   both date proximity (within 3 days) and amount (within $0.01) agree
   unambiguously.  Unmatched orders are logged for user review.
-- **Pagination**: Amazon shows ~10 orders per page; the scraper follows
-  pagination links to capture all orders in the date range.
+- **Pagination**: Amazon shows ~10 orders per page, newest first; the
+  scraper follows pagination links until it reaches a page whose oldest
+  order predates the target month.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ from expense_tracker.enrichment.cache import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from playwright.sync_api import Page
 
     from expense_tracker.enrichment import EnrichmentResult
@@ -60,8 +63,34 @@ AMOUNT_TOLERANCE = Decimal("0.01")
 # Amazon order history URL template.  {year} is replaced with the target year.
 ORDER_HISTORY_URL = "https://www.amazon.com/your-orders/orders?timeFilter=year-{year}"
 
+# Amazon plain-text print-summary page for a single order.
+PRINT_SUMMARY_URL = (
+    "https://www.amazon.com/gp/css/summary/print.html/ref=oh_aui_detail_o00?orderID={order_id}"
+)
+
 # Directory under the project root where browser auth state is stored.
 AUTH_STATE_DIR = ".auth/amazon"
+
+# Item name used when an order card yields no real product title.  Orders
+# still carrying only this placeholder after the print-summary fallback are
+# reported to the user as incomplete.
+PLACEHOLDER_ITEM_NAME = "Amazon order"
+
+# URL fragments (lower-cased) of Amazon's bot/human-verification pages that
+# are not under ``/ap/`` (which :meth:`AmazonEnrichmentProvider._needs_login`
+# already covers, including ``/ap/cvf`` verification), e.g.
+# ``/errors/validateCaptcha``.
+_CHALLENGE_URL_MARKERS = ("captcha",)
+
+# Page-text markers (lower-cased) of Amazon's captcha/verification pages.
+_CHALLENGE_TEXT_MARKERS = (
+    "enter the characters you see",
+    "type the characters you see",
+    "solve this puzzle",
+    "verify that you're not a robot",
+    "verify you are human",
+    "sorry, we just need to make sure you're not a robot",
+)
 
 
 def _storage_state_path(auth_dir: Path) -> Path:
@@ -113,6 +142,11 @@ class AmazonOrder:
     order_total: Decimal
     items: list[AmazonLineItem] = field(default_factory=list)
     account_label: str = ""
+
+    @property
+    def has_placeholder_items(self) -> bool:
+        """True when the only item is the generic placeholder, i.e. no real item names."""
+        return len(self.items) == 1 and self.items[0].name == PLACEHOLDER_ITEM_NAME
 
 
 # ---------------------------------------------------------------------------
@@ -537,6 +571,18 @@ class AmazonEnrichmentProvider:
                 f"Order {order.order_id} ({order.order_date}, ${order.order_total}): {item_names}"
             )
 
+        # Flag orders whose real item names could never be fetched, so the
+        # user knows those splits are incomplete.
+        warnings: list[str] = []
+        placeholder_orders = [o for o in all_orders if o.has_placeholder_items]
+        if placeholder_orders:
+            ids = ", ".join(o.order_id for o in placeholder_orders)
+            warnings.append(
+                f"{len(placeholder_orders)} Amazon order(s) still have placeholder item "
+                f'names ("{PLACEHOLDER_ITEM_NAME}"); item-level categorization is '
+                f"incomplete for: {ids}"
+            )
+
         # Write cache files for matched orders.
         files_written = 0
         for order, txn in matched:
@@ -554,6 +600,7 @@ class AmazonEnrichmentProvider:
             orders_unmatched=len(unmatched_orders),
             cache_files_written=files_written,
             unmatched_details=unmatched_details,
+            warnings=warnings,
             errors=errors,
             account_stats=account_stats,
         )
@@ -696,10 +743,22 @@ class AmazonEnrichmentProvider:
                 # placeholder (which would otherwise block item-level
                 # categorization entirely).
                 for order in orders:
-                    if len(order.items) == 1 and order.items[0].name == "Amazon order":
+                    if not order.has_placeholder_items:
+                        continue
+                    try:
                         better_items = self._fetch_items_from_print_summary(page, order.order_id)
-                        if better_items:
-                            order.items = better_items
+                    except TimeoutError as exc:
+                        # The user didn't clear a human-verification page in
+                        # time; don't make them sit through another full wait
+                        # for every remaining order.
+                        logger.warning(
+                            "%s -- skipping print-summary lookups for remaining "
+                            "placeholder orders; their item names stay incomplete.",
+                            exc,
+                        )
+                        break
+                    if better_items:
+                        order.items = better_items
 
             finally:
                 # Persist the (possibly rotated) session back to the snapshot so
@@ -727,20 +786,107 @@ class AmazonEnrichmentProvider:
         summary page lists each item's name followed by its price as plain
         text regardless of order type, so use it as a fallback when the
         main scrape yields no real item name.
-        """
-        url = (
-            "https://www.amazon.com/gp/css/summary/print.html"
-            f"/ref=oh_aui_detail_o00?orderID={order_id}"
-        )
-        try:
-            page.goto(url, wait_until="domcontentloaded", timeout=15_000)
-            page.wait_for_timeout(1000)
-            text = page.evaluate("document.body.innerText")
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Could not fetch print summary for %s: %s", order_id, exc)
-            return []
 
-        return _parse_print_summary_items(text)
+        Amazon sometimes answers this URL with a human-verification
+        (captcha) or sign-in page.  When that happens the user is asked, via
+        a WARNING, to solve it in the browser window; we wait for it to clear
+        (up to ``AMAZON_LOGIN_TIMEOUT`` seconds) and then re-navigate once.
+
+        Args:
+            page: Playwright page of the logged-in Amazon session.
+            order_id: Amazon order ID whose items to fetch.
+
+        Returns:
+            Parsed line items, or an empty list if they couldn't be fetched
+            (a WARNING naming the order is logged in that case).
+
+        Raises:
+            TimeoutError: If a human-verification page was not solved within
+                the login timeout.
+        """
+        url = PRINT_SUMMARY_URL.format(order_id=order_id)
+
+        for attempt in range(2):
+            nav_error: Exception | None = None
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                page.wait_for_timeout(1000)
+            except Exception as exc:  # noqa: BLE001
+                # A challenge page can stall the navigation; check for one
+                # below before giving up.
+                nav_error = exc
+
+            text = self._page_text(page)
+
+            if self._is_human_check(page, text):
+                if attempt > 0:
+                    logger.warning(
+                        "Amazon is still showing a verification page for order %s; "
+                        "leaving its items as a placeholder.",
+                        order_id,
+                    )
+                    return []
+                logger.warning(
+                    "Amazon is asking for human verification / sign-in while fetching "
+                    "items for order %s. Please solve it in the browser window -- "
+                    "waiting up to %s s...",
+                    order_id,
+                    os.getenv("AMAZON_LOGIN_TIMEOUT", "300"),
+                )
+                self._wait_for_login(page, still_blocked=self._is_human_check)
+                logger.info("Verification cleared; retrying order %s.", order_id)
+                continue
+
+            # Don't parse after a failed navigation: the page may still hold a
+            # previous order's summary.
+            if nav_error is not None:
+                logger.warning(
+                    "Could not fetch print summary for order %s: %s",
+                    order_id,
+                    nav_error,
+                )
+                return []
+
+            items = _parse_print_summary_items(text)
+            if not items:
+                logger.warning(
+                    "No item names found on the print summary for order %s; "
+                    "leaving its items as a placeholder.",
+                    order_id,
+                )
+            return items
+
+        return []  # pragma: no cover - loop always returns
+
+    @staticmethod
+    def _page_text(page: Page) -> str:
+        """Return the page's visible text, or ``""`` if it can't be read (e.g. mid-navigation)."""
+        try:
+            text = page.evaluate("document.body.innerText")
+        except Exception:  # noqa: BLE001
+            return ""
+        return text if isinstance(text, str) else ""
+
+    def _is_human_check(self, page: Page, text: str | None = None) -> bool:
+        """Return True if *page* is an Amazon sign-in, captcha, or verification page.
+
+        Covers everything :meth:`_needs_login` does (``/ap/`` incl. ``/ap/cvf``
+        and ``/signin``) plus captcha URLs such as ``/errors/validateCaptcha``
+        and pages whose text carries a known challenge prompt.
+
+        Args:
+            page: Playwright page to inspect.
+            text: The page's visible text, if already read; fetched otherwise.
+        """
+        if self._needs_login(page):
+            return True
+        url = page.url.lower()
+        if any(marker in url for marker in _CHALLENGE_URL_MARKERS):
+            return True
+        if text is None:
+            text = self._page_text(page)
+        lowered = text.lower()
+        return any(marker in lowered for marker in _CHALLENGE_TEXT_MARKERS)
 
     def _needs_login(self, page: Page) -> bool:  # noqa: F821
         """Check if the current page is an Amazon auth/challenge page.
@@ -769,11 +915,22 @@ class AmazonEnrichmentProvider:
             return False
         return any(c.get("name", "").startswith(("at-", "sess-at-", "x-acb")) for c in cookies)
 
-    def _wait_for_login(self, page: Page) -> None:  # noqa: F821
+    def _wait_for_login(
+        self,
+        page: Page,
+        still_blocked: Callable[[Page], bool] | None = None,
+    ) -> None:
         """Wait for the user to complete Amazon login (including 2FA).
 
         Polls until the page is on a real non-auth Amazon URL and stays there,
         so a navigation in progress is never mistaken for a completed login.
+
+        Args:
+            page: Playwright page the user is interacting with.
+            still_blocked: Optional extra predicate; while it returns True the
+                wait continues even if the session is logged in.  Used for
+                captcha pages, which keep the auth cookies and a non-``/ap/``
+                URL.
 
         Raises:
             TimeoutError: If login is not completed within the window given
@@ -783,14 +940,19 @@ class AmazonEnrichmentProvider:
         timeout_seconds = int(os.getenv("AMAZON_LOGIN_TIMEOUT", "300"))
         logger.info("Waiting up to %d s for login...", timeout_seconds)
 
+        def cleared() -> bool:
+            if not self._logged_in(page):
+                return False
+            return still_blocked is None or not still_blocked(page)
+
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             try:
-                if self._logged_in(page):
+                if cleared():
                     # Require it to stay logged in briefly so a redirect in
                     # progress is not treated as success.
                     page.wait_for_timeout(1500)
-                    if self._logged_in(page):
+                    if cleared():
                         logger.info("Login completed successfully")
                         return
             except Exception as exc:  # page may be mid-navigation
@@ -808,8 +970,10 @@ class AmazonEnrichmentProvider:
     ) -> list[AmazonOrder]:
         """Scrape orders from all pages of Amazon order history.
 
-        Follows pagination links until no more pages are available or
-        all orders within the date range have been found.
+        Follows pagination links until no more pages are available or a
+        page's oldest order predates *first_day* (Amazon lists orders
+        newest-first, so later pages can only be older).  Pages where no
+        order date could be parsed never stop pagination early.
 
         Args:
             page: Playwright page positioned on the order history.
@@ -856,11 +1020,12 @@ class AmazonEnrichmentProvider:
                         logger.error("Failed to save debug HTML: %s", dump_exc)
                 raise
 
-            page_orders = self._scrape_page_orders(page, first_day, last_day)
+            parsed_orders = self._parse_page_orders(page)
+            page_orders = [o for o in parsed_orders if first_day <= o.order_date <= last_day]
             all_orders.extend(page_orders)
 
             # If first page found no orders, dump HTML for debugging.
-            if page_num == 1 and not page_orders and cache_dir is not None:
+            if page_num == 1 and not parsed_orders and cache_dir is not None:
                 debug_path = cache_dir / "debug-amazon-page.html"
                 try:
                     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -871,6 +1036,20 @@ class AmazonEnrichmentProvider:
                     )
                 except Exception as dump_exc:
                     logger.warning("Failed to save debug HTML: %s", dump_exc)
+
+            # Amazon lists orders newest-first, so once this page's oldest
+            # order predates the target month every later page is older still.
+            # If no dates parsed on this page, we can't tell -- keep going.
+            if parsed_orders:
+                oldest = min(o.order_date for o in parsed_orders)
+                if oldest < first_day:
+                    logger.info(
+                        "Page %d reaches %s, before %s -- stopping pagination.",
+                        page_num,
+                        oldest,
+                        first_day,
+                    )
+                    break
 
             # Check for next page.  Amazon's pagination uses <ul class="a-pagination">
             # with the last <li> containing the "next" link.
@@ -907,6 +1086,21 @@ class AmazonEnrichmentProvider:
             List of :class:`AmazonOrder` objects within the date range
             found on this page.
         """
+        return [o for o in self._parse_page_orders(page) if first_day <= o.order_date <= last_day]
+
+    def _parse_page_orders(self, page: Page) -> list[AmazonOrder]:
+        """Parse every order card on the current page, regardless of date.
+
+        Cards whose date/total can't be parsed are skipped (a card that
+        raises is logged and skipped too).
+
+        Args:
+            page: Playwright page with order cards loaded.
+
+        Returns:
+            All parseable :class:`AmazonOrder` objects on this page, in page
+            order (Amazon lists newest first).
+        """
         orders: list[AmazonOrder] = []
 
         # Amazon order cards have various CSS class patterns.  The
@@ -921,13 +1115,8 @@ class AmazonEnrichmentProvider:
         for card in order_cards:
             try:
                 order = self._parse_order_card(card)
-                if order is None:
-                    continue
-
-                # Filter to target month range.
-                if first_day <= order.order_date <= last_day:
+                if order is not None:
                     orders.append(order)
-
             except Exception as exc:
                 logger.warning("Failed to parse order card: %s", exc)
 
@@ -1122,9 +1311,9 @@ class AmazonEnrichmentProvider:
                 ".a-link-normal[href*='/dp/']:not([tabindex='-1']), "
                 "[data-testid='item-title']"
             )
-            product_name = "Amazon order"
+            product_name = PLACEHOLDER_ITEM_NAME
             if product_el:
-                product_name = product_el.inner_text().strip() or "Amazon order"
+                product_name = product_el.inner_text().strip() or PLACEHOLDER_ITEM_NAME
 
             items = [AmazonLineItem(name=product_name, price=order_total)]
         elif all(item.price == 0 for item in items):
