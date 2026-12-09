@@ -146,3 +146,7 @@ canvas { max-width: 100%; }
 .right { text-align: right; }
 .row-note { font-size: 12px; color: var(--good); margin-left: 6px; }
 details summary { cursor: pointer; color: var(--muted); }
+/* Wide month grids: keep the category column visible while scrolling. */
+.scroll table th:first-child, .scroll table td:first-child {
+  position: sticky; left: 0; background: var(--panel); z-index: 1;
+}

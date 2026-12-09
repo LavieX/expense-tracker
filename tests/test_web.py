@@ -223,3 +223,23 @@ def test_change_password(client: TestClient, settings: Settings) -> None:
     assert "Password changed" in ok.text
     conn = db.connect(settings.db_path)
     assert authenticate(conn, "lavie", "newpass123") is not None
+
+
+def test_transfers_are_not_spending(client: TestClient, settings: Settings) -> None:
+    from expense_tracker.web import queries
+
+    client.post("/imports/commit", data={"token": _upload(client)})
+    conn = db.connect(settings.db_path)
+    item_id, month, amount = conn.execute(
+        "SELECT li.id, substr(b.txn_date, 1, 7), li.amount_cents FROM line_items li "
+        "JOIN bank_transactions b ON b.id = li.bank_txn_id ORDER BY li.id LIMIT 1"
+    ).fetchone()
+    before = sum(queries.spent_by_month_category(conn, month, month).values())
+    conn.execute(
+        "UPDATE line_items SET category = 'Miscellaneous', subcategory = 'Transfers' WHERE id = ?",
+        (item_id,),
+    )
+    conn.commit()
+    after = sum(queries.spent_by_month_category(conn, month, month).values())
+    assert after == before + amount  # its (negative) spend no longer counts
+    assert client.get(f"/transactions?month={month}").text.count(f'id="item-{item_id}"') == 1

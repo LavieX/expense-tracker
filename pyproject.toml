@@ -79,3 +79,6 @@ select = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+expense_tracker = ["web/static/*", "web/templates/*"]

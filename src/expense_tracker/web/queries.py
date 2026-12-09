@@ -13,8 +13,14 @@ from dataclasses import dataclass
 
 from expense_tracker.budgeting import CategoryMonth, add_months, compute_category_months
 
+# Line items that count toward spending/income aggregates. Miscellaneous:Transfers
+# (loan draws, card payments, account moves the legacy Sheet kept) is money
+# moving between our own accounts, not spending; it stays visible on the
+# Transactions page but is left out of every report total.
 ACTIVE_ITEMS = (
-    "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE b.status = 'active'"
+    "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id "
+    "WHERE b.status = 'active' "
+    "AND NOT (li.category = 'Miscellaneous' AND li.subcategory = 'Transfers')"
 )
 
 
