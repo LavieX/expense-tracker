@@ -100,6 +100,15 @@ and any other warnings. Flag anything that looks unusual, e.g.:
   hand-edit `[learned_rules]`.
 - "AI categorization: ... not in categories.toml" — the LLM invented a
   name; those rows are left Uncategorized / subcategory-blank for review.
+- **LLM categorization is not deterministic across re-runs.** Any re-process
+  (e.g. after adding a rule) can move large *unruled* merchants between
+  categories (2026-11: a $2.2k Tuff Shed charge flipped Housing → Home &
+  Garden; $750 flipped Health & Fitness → Travel). After every re-process,
+  compare category totals to the previous run; for any big swing, ask the
+  user and pin the merchant with a `[user_rules]` entry before pushing.
+- Elevations rejected mobile deposits show up as a `MOBILE DEP REJ` debit
+  whose matching `Deposit by Check` credit is already excluded — both are
+  excluded now (`[exclude]`); watch for similar reversal pairs.
 
 Ask whether they want anything corrected before learning/pushing.
 
@@ -170,6 +179,10 @@ before assuming something is broken vs. expected:
 - **Target**: can show a PerimeterX CAPTCHA or a "human verification" step
   — wait for the user to clear it in the browser window
   (`TARGET_CAPTCHA_TIMEOUT`, default 300s) before it proceeds.
+- **Proton Pass session can silently lapse** (2026-12: "Local encryption key
+  not found … Forcing logout"). Enrichment falls back to saved browser
+  sessions / manual login, so it still works, but ask the user to run
+  `! pass-cli login` if the log shows "Could not get credentials".
 - **Venmo**: login detection checks the real session via
   `GET /api/user/profile` (200 vs 401) rather than guessing from the page —
   this was a recurring source of silent failures before 2026-10-06's rewrite
