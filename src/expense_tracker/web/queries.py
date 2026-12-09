@@ -1,0 +1,246 @@
+"""Read-side queries for the Budget web app.
+
+All money is integer cents. "Spent" is the **negated** sum of line items, so
+expenses are positive and refunds reduce spending. Only line items on
+``active`` bank transactions count.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections import defaultdict
+from dataclasses import dataclass
+
+from expense_tracker.budgeting import CategoryMonth, add_months, compute_category_months
+
+ACTIVE_ITEMS = (
+    "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE b.status = 'active'"
+)
+
+
+def data_months(conn: sqlite3.Connection) -> list[str]:
+    """Months that have any active line items, oldest first."""
+    return [
+        row[0]
+        for row in conn.execute(
+            f"SELECT DISTINCT substr(b.txn_date, 1, 7) AS m {ACTIVE_ITEMS} ORDER BY m"
+        )
+    ]
+
+
+def spent_by_month_category(
+    conn: sqlite3.Connection, start: str, end: str
+) -> dict[tuple[str, str], int]:
+    """Net spending per (month, category) for months in ``[start, end]``."""
+    rows = conn.execute(
+        f"SELECT substr(b.txn_date, 1, 7) AS m, li.category, -SUM(li.amount_cents) "
+        f"{ACTIVE_ITEMS} AND substr(b.txn_date, 1, 7) BETWEEN ? AND ? GROUP BY m, li.category",
+        (start, end),
+    )
+    return {(m, c): int(total) for m, c, total in rows}
+
+
+def spent_by_subcategory(conn: sqlite3.Connection, month_start: str, month_end: str, category: str):
+    """Net spending per subcategory of *category* over a month range."""
+    return [
+        (sub or "(none)", int(total))
+        for sub, total in conn.execute(
+            f"SELECT li.subcategory, -SUM(li.amount_cents) AS t {ACTIVE_ITEMS} "
+            f"AND li.category = ? AND substr(b.txn_date, 1, 7) BETWEEN ? AND ? "
+            f"GROUP BY li.subcategory ORDER BY t DESC",
+            (category, month_start, month_end),
+        )
+    ]
+
+
+def top_merchants(
+    conn: sqlite3.Connection,
+    month_start: str,
+    month_end: str,
+    category: str | None = None,
+    limit: int = 25,
+) -> list[tuple[str, int, int]]:
+    """Top merchants by net spend: ``(merchant, spent_cents, count)``.
+
+    Uses the bank merchant (not the enriched split merchant) so Amazon/Target
+    splits roll up under their store.
+    """
+    params: list = [month_start, month_end]
+    extra = ""
+    if category:
+        extra = " AND li.category = ?"
+        params.append(category)
+    params.append(limit)
+    return [
+        (merchant, int(total), int(n))
+        for merchant, total, n in conn.execute(
+            f"SELECT b.merchant, -SUM(li.amount_cents) AS t, COUNT(DISTINCT b.id) {ACTIVE_ITEMS} "
+            f"AND substr(b.txn_date, 1, 7) BETWEEN ? AND ?{extra} "
+            f"GROUP BY b.merchant ORDER BY t DESC LIMIT ?",
+            params,
+        )
+    ]
+
+
+def budgets_for(conn: sqlite3.Connection, start: str, end: str) -> dict[tuple[str, str], int]:
+    """Category-level budgets per (month, category) in ``[start, end]``."""
+    rows = conn.execute(
+        "SELECT month, category, amount_cents FROM budgets "
+        "WHERE subcategory = '' AND month BETWEEN ? AND ?",
+        (start, end),
+    )
+    return {(m, c): int(a) for m, c, a in rows}
+
+
+def rollover_flags(conn: sqlite3.Connection) -> dict[str, bool]:
+    """Per-category rollover flags."""
+    return {c: bool(r) for c, r in conn.execute("SELECT category, rollover FROM category_settings")}
+
+
+def first_budget_month(conn: sqlite3.Connection) -> str | None:
+    """Earliest month with any budget."""
+    row = conn.execute("SELECT MIN(month) FROM budgets").fetchone()
+    return row[0] if row and row[0] else None
+
+
+def budget_status(
+    conn: sqlite3.Connection, month: str, categories: list[str]
+) -> dict[str, CategoryMonth]:
+    """Budget status per category for *month*, with carry from earlier months.
+
+    Carry is computed from the first budgeted month forward, so rollover
+    balances reflect the whole budget history.
+    """
+    start = min(first_budget_month(conn) or month, month)
+    months = []
+    cursor = start
+    while cursor <= month:
+        months.append(cursor)
+        cursor = add_months(cursor, 1)
+    statuses = compute_category_months(
+        months,
+        budgets_for(conn, start, month),
+        spent_by_month_category(conn, start, month),
+        rollover_flags(conn),
+        categories,
+    )
+    return {c: statuses[(month, c)] for c in categories}
+
+
+@dataclass
+class ExpectedRecurring:
+    """A recurring charge seen recently but not yet this month."""
+
+    merchant: str
+    category: str
+    expected_cents: int
+
+
+def expected_recurring(conn: sqlite3.Connection, month: str) -> list[ExpectedRecurring]:
+    """Recurring merchants from the prior 3 months that have not posted in *month*.
+
+    Expected amount is the average monthly net spend for that merchant over
+    the months it appeared.
+    """
+    lookback = add_months(month, -3)
+    prior = conn.execute(
+        f"SELECT b.merchant, li.category, substr(b.txn_date, 1, 7) AS m, -SUM(li.amount_cents) "
+        f"{ACTIVE_ITEMS} AND li.is_recurring = 1 AND substr(b.txn_date, 1, 7) BETWEEN ? AND ? "
+        f"GROUP BY b.merchant, li.category, m",
+        (lookback, add_months(month, -1)),
+    ).fetchall()
+    seen_now = {
+        row[0]
+        for row in conn.execute(
+            f"SELECT DISTINCT b.merchant {ACTIVE_ITEMS} AND substr(b.txn_date, 1, 7) = ?",
+            (month,),
+        )
+    }
+    totals: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for merchant, category, _m, spent in prior:
+        totals[(merchant, category)].append(int(spent))
+    expected = [
+        ExpectedRecurring(merchant, category, sum(v) // len(v))
+        for (merchant, category), v in totals.items()
+        if merchant not in seen_now and sum(v) > 0
+    ]
+    return sorted(expected, key=lambda e: -e.expected_cents)
+
+
+def account_freshness(conn: sqlite3.Connection) -> list[tuple[str, str, str | None]]:
+    """``(account, latest transaction date, latest import time)`` per account."""
+    return [
+        (account, latest, imported)
+        for account, latest, imported in conn.execute(
+            "SELECT b.account, MAX(b.txn_date), MAX(i.created_at) "
+            "FROM bank_transactions b LEFT JOIN imports i ON i.id = b.import_id "
+            "GROUP BY b.account ORDER BY b.account"
+        )
+    ]
+
+
+@dataclass
+class TxnFilter:
+    """Filters for the transactions page."""
+
+    month: str | None = None
+    category: str | None = None
+    subcategory: str | None = None
+    account: str | None = None
+    search: str | None = None
+    uncategorized: bool = False
+    include_inactive: bool = False
+    import_id: int | None = None
+    page: int = 1
+    per_page: int = 100
+
+
+def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite3.Row], int]:
+    """Line items matching *f*, newest first, plus the total match count."""
+    where = ["1=1"] if f.include_inactive else ["b.status = 'active'"]
+    params: list = []
+    if f.month:
+        where.append("substr(b.txn_date, 1, 7) = ?")
+        params.append(f.month)
+    if f.category:
+        where.append("li.category = ?")
+        params.append(f.category)
+    if f.subcategory is not None and f.subcategory != "":
+        where.append("li.subcategory = ?")
+        params.append("" if f.subcategory == "(none)" else f.subcategory)
+    if f.account:
+        where.append("b.account = ?")
+        params.append(f.account)
+    if f.import_id:
+        where.append("b.import_id = ?")
+        params.append(f.import_id)
+    if f.uncategorized:
+        where.append("(li.category = 'Uncategorized' OR li.subcategory = '')")
+    if f.search:
+        where.append("(b.merchant LIKE ? OR li.description LIKE ? OR li.merchant LIKE ?)")
+        like = f"%{f.search}%"
+        params.extend([like, like, like])
+    clause = " AND ".join(where)
+    base = "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE " + clause
+    total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
+    rows = conn.execute(
+        "SELECT li.*, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
+        f"b.amount_cents AS bank_amount_cents, b.status {base} "
+        "ORDER BY b.txn_date DESC, b.id DESC, li.seq LIMIT ? OFFSET ?",
+        [*params, f.per_page, (max(f.page, 1) - 1) * f.per_page],
+    ).fetchall()
+    return rows, int(total)
+
+
+def monthly_category_series(
+    conn: sqlite3.Connection, start: str, end: str
+) -> tuple[list[str], dict[str, list[int]]]:
+    """Months in range and each category's net spend per month (for charts)."""
+    months = []
+    cursor = start
+    while cursor <= end:
+        months.append(cursor)
+        cursor = add_months(cursor, 1)
+    spent = spent_by_month_category(conn, start, end)
+    categories = sorted({c for _, c in spent})
+    return months, {c: [spent.get((m, c), 0) for m in months] for c in categories}

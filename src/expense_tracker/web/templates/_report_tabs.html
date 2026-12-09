@@ -1,0 +1,7 @@
+<div class="filters">
+  {% set path = request.url.path %}
+  <a class="btn {{ '' if path == '/reports/budget' else 'secondary' }}" href="/reports/budget">Budget vs actual</a>
+  <a class="btn {{ '' if path == '/reports/trends' else 'secondary' }}" href="/reports/trends">Trends</a>
+  <a class="btn {{ '' if path == '/reports/merchants' else 'secondary' }}" href="/reports/merchants">Merchants</a>
+  <a class="btn {{ '' if path == '/reports/annual' else 'secondary' }}" href="/reports/annual">Year over year</a>
+</div>

@@ -103,6 +103,44 @@ _MIGRATIONS: list[str] = [
         UNIQUE (month, category, subcategory)
     );
     """,
+    # 2 -- web app: users, app-made rules, audit log, staged uploads
+    """
+    CREATE TABLE users (
+        id             INTEGER PRIMARY KEY,
+        username       TEXT NOT NULL UNIQUE,
+        display_name   TEXT NOT NULL,
+        password_hash  TEXT NOT NULL,
+        created_at     TEXT NOT NULL
+    );
+
+    CREATE TABLE app_rules (
+        id           INTEGER PRIMARY KEY,
+        pattern      TEXT NOT NULL UNIQUE,
+        category     TEXT NOT NULL,
+        subcategory  TEXT NOT NULL DEFAULT '',
+        created_by   TEXT,
+        created_at   TEXT NOT NULL
+    );
+
+    CREATE TABLE audit_log (
+        id        INTEGER PRIMARY KEY,
+        at        TEXT NOT NULL,
+        username  TEXT,
+        action    TEXT NOT NULL,
+        detail    TEXT
+    );
+
+    CREATE TABLE staged_uploads (
+        token       TEXT PRIMARY KEY,
+        created_by  TEXT,
+        created_at  TEXT NOT NULL,
+        account     TEXT NOT NULL,
+        filename    TEXT NOT NULL,
+        content     BLOB NOT NULL
+    );
+
+    CREATE INDEX ix_bank_import ON bank_transactions (import_id);
+    """,
 ]
 
 
@@ -147,7 +185,9 @@ def connect(path: Path | str) -> sqlite3.Connection:
     """
     db_path = Path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    # One connection per request, but FastAPI may create it in a worker thread
+    # and use it on the event loop, so same-thread checking must be off.
+    conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -328,3 +368,23 @@ def monthly_totals(conn: sqlite3.Connection) -> dict[str, int]:
         "WHERE b.status = 'active' GROUP BY month ORDER BY month"
     )
     return {month: int(total) for month, total in rows}
+
+
+def audit(conn: sqlite3.Connection, username: str | None, action: str, detail: str = "") -> None:
+    """Append an entry to the audit log.
+
+    Args:
+        conn: Open connection.
+        username: Acting user, if any.
+        action: Short verb, e.g. ``recategorize``.
+        detail: Free-text detail.
+    """
+    conn.execute(
+        "INSERT INTO audit_log (at, username, action, detail) VALUES (?, ?, ?, ?)",
+        (_now(), username, action, detail),
+    )
+
+
+def now_iso() -> str:
+    """Return the current UTC time as an ISO-8601 string (seconds precision)."""
+    return _now()

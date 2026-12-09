@@ -1,0 +1,206 @@
+"""End-to-end tests for the Budget web app (FastAPI TestClient, fixture data only)."""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from expense_tracker import db
+from expense_tracker.web.app import Settings, create_app, money, parse_dollars
+from expense_tracker.web.auth import authenticate, create_user, hash_password, verify_password
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def settings(tmp_project_dir: Path) -> Settings:
+    return Settings(
+        root=tmp_project_dir,
+        db_path=tmp_project_dir / "data" / "budget.db",
+        secret="test-secret",
+        llm="none",
+        today=date(2026, 1, 20),
+    )
+
+
+@pytest.fixture
+def client(settings: Settings) -> TestClient:
+    app = create_app(settings)
+    conn = db.connect(settings.db_path)
+    create_user(conn, "lavie", "Lavie", "correct horse")
+    conn.close()
+    test_client = TestClient(app)
+    resp = test_client.post(
+        "/login", data={"username": "lavie", "password": "correct horse", "next": "/"}
+    )
+    assert resp.status_code == 200
+    return test_client
+
+
+def _upload(client: TestClient, name: str = "chase_valid.csv", account: str = "") -> str:
+    content = (FIXTURES / name).read_bytes()
+    resp = client.post(
+        "/imports/upload",
+        files={"file": (name, content, "text/csv")},
+        data={"account": account},
+    )
+    assert resp.status_code == 200, resp.text
+    match = re.search(r'name="token" value="([^"]+)"', resp.text)
+    assert match, resp.text
+    return match.group(1)
+
+
+def test_password_hashing_round_trip() -> None:
+    stored = hash_password("s3cret-pass")
+    assert verify_password("s3cret-pass", stored)
+    assert not verify_password("wrong", stored)
+    assert not verify_password("x", "garbage")
+
+
+def test_create_user_validates_and_authenticates(settings: Settings) -> None:
+    conn = db.connect(settings.db_path)
+    with pytest.raises(ValueError):
+        create_user(conn, "a", "A", "short")
+    create_user(conn, " Colleen ", "Colleen", "longenough")
+    assert authenticate(conn, "colleen", "longenough") is not None
+    assert authenticate(conn, "colleen", "nope") is None
+    assert authenticate(conn, "nobody", "longenough") is None
+
+
+def test_pages_require_login(settings: Settings) -> None:
+    client = TestClient(create_app(settings))
+    resp = client.get("/", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"].startswith("/login")
+    assert client.get("/healthz").json()["ok"] is True
+
+
+def test_bad_login_shows_error(settings: Settings) -> None:
+    client = TestClient(create_app(settings))
+    resp = client.post("/login", data={"username": "x", "password": "y"})
+    assert "Wrong username or password" in resp.text
+
+
+def test_upload_preview_commit_and_reupload_is_noop(client: TestClient, settings: Settings) -> None:
+    token = _upload(client)
+    resp = client.post("/imports/commit", data={"token": token})
+    assert resp.status_code == 200
+    assert "Imported chase_valid.csv" in resp.text
+
+    conn = db.connect(settings.db_path)
+    first = conn.execute("SELECT COUNT(*) FROM bank_transactions").fetchone()[0]
+    assert first > 0
+
+    token = _upload(client)
+    client.post("/imports/commit", data={"token": token})
+    assert conn.execute("SELECT COUNT(*) FROM bank_transactions").fetchone()[0] == first
+    last = conn.execute("SELECT n_new, n_existing FROM imports ORDER BY id DESC").fetchone()
+    assert tuple(last) == (0, first)
+
+
+def test_upload_rejects_unknown_format(client: TestClient) -> None:
+    resp = client.post(
+        "/imports/upload",
+        files={"file": ("junk.csv", b"a,b,c\n1,2,3\n", "text/csv")},
+    )
+    assert "Couldn" in resp.text
+
+
+def test_undo_import_removes_rows(client: TestClient, settings: Settings) -> None:
+    client.post("/imports/commit", data={"token": _upload(client)})
+    conn = db.connect(settings.db_path)
+    import_id = conn.execute("SELECT MAX(id) FROM imports").fetchone()[0]
+    resp = client.post(f"/imports/{import_id}/undo")
+    assert "Undid import" in resp.text
+    assert conn.execute("SELECT COUNT(*) FROM bank_transactions").fetchone()[0] == 0
+
+
+def test_recategorize_with_merchant_rule(client: TestClient, settings: Settings) -> None:
+    client.post("/imports/commit", data={"token": _upload(client)})
+    conn = db.connect(settings.db_path)
+    item = conn.execute("SELECT id FROM line_items ORDER BY id LIMIT 1").fetchone()[0]
+    resp = client.post(
+        f"/transactions/{item}/category",
+        data={"choice": "Food & Dining|Restaurant", "apply_all": "1"},
+    )
+    assert resp.status_code == 200
+    assert 'id="item-' in resp.text
+    row = conn.execute(
+        "SELECT category, subcategory, categorized_by FROM line_items WHERE id = ?", (item,)
+    ).fetchone()
+    assert tuple(row) == ("Food & Dining", "Restaurant", "user")
+    assert conn.execute("SELECT COUNT(*) FROM app_rules").fetchone()[0] == 1
+
+    edit = client.get(f"/transactions/{item}/edit")
+    assert "<select" in edit.text
+    assert "<select" not in client.get(f"/transactions/{item}/row").text
+
+    bad = client.post(f"/transactions/{item}/category", data={"choice": "Nope|Nada"})
+    assert bad.status_code == 400
+
+
+def test_budgets_save_and_dashboard_shows_progress(client: TestClient, settings: Settings) -> None:
+    client.post("/imports/commit", data={"token": _upload(client)})
+    resp = client.post(
+        "/budgets",
+        data={
+            "month": "2026-01",
+            "through": "2026-03",
+            "budget::Food & Dining": "500",
+            "rollover::Food & Dining": "on",
+            "budget::Shopping": "$1,200",
+        },
+    )
+    assert "Budgets saved" in resp.text
+    conn = db.connect(settings.db_path)
+    assert conn.execute("SELECT COUNT(*) FROM budgets").fetchone()[0] == 6
+    assert (
+        conn.execute(
+            "SELECT rollover FROM category_settings WHERE category = 'Food & Dining'"
+        ).fetchone()[0]
+        == 1
+    )
+
+    page = client.get("/?month=2026-01")
+    assert page.status_code == 200
+    assert "Budget progress" in page.text
+
+    bad = client.post("/budgets", data={"month": "2026-01", "budget::Shopping": "lots"})
+    assert "Not saved" in bad.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/",
+        "/?month=2025-12",
+        "/transactions",
+        "/transactions?uncategorized=1&q=KING",
+        "/budgets",
+        "/reports/budget",
+        "/reports/budget?year=2025",
+        "/reports/trends?months=6",
+        "/reports/category/Food%20%26%20Dining",
+        "/reports/merchants",
+        "/reports/annual",
+        "/imports",
+        "/activity",
+    ],
+)
+def test_pages_render(client: TestClient, path: str) -> None:
+    client.post("/imports/commit", data={"token": _upload(client)})
+    resp = client.get(path)
+    assert resp.status_code == 200, resp.text[:500]
+
+
+def test_money_helpers() -> None:
+    assert money(-123456) == "-$1,234.56"
+    assert money(500, signed=True) == "+$5.00"
+    assert parse_dollars(" $1,234.5 ") == 123450
+    assert parse_dollars("") is None
+    with pytest.raises(ValueError):
+        parse_dollars("abc")

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Import{% endblock %}
+{% block content %}
+<h1>Import bank files</h1>
+<div class="grid two">
+<form class="panel" method="post" action="/imports/upload" enctype="multipart/form-data">
+  <h2 style="margin-top:0">Upload a CSV export</h2>
+  <p class="muted small">Any date range works — a week, a month, or an overlapping re-download. Transactions already in the database are recognised and skipped, so nothing is counted twice. You'll see a preview before anything is saved.</p>
+  <p><input type="file" name="file" accept=".csv,text/csv" required></p>
+  <p><label>Account
+    <select name="account"><option value="">Detect automatically</option>
+      {% for a in accounts %}<option>{{ a.name }}</option>{% endfor %}</select></label></p>
+  <p><button type="submit">Preview import</button></p>
+</form>
+<div class="panel">
+  <h2 style="margin-top:0">Latest transaction per account</h2>
+  <table><tbody>{% for account, latest, imported in freshness %}<tr><td>{{ account }}</td><td class="num">{{ latest }}</td></tr>{% endfor %}</tbody></table>
+</div>
+</div>
+<div class="panel scroll">
+  <h2 style="margin-top:0">Import history</h2>
+  <table>
+    <thead><tr><th>When</th><th>File</th><th>Source</th><th>By</th><th class="num">New</th><th class="num">Already had</th><th></th></tr></thead>
+    <tbody>
+    {% for i in history %}
+      <tr>
+        <td class="nowrap small">{{ i.created_at[:16].replace('T', ' ') }}</td>
+        <td>{{ i.filename }}{% if i.undone_at %} <span class="chip excluded">undone</span>{% endif %}</td>
+        <td class="small muted">{{ i.source }}</td>
+        <td class="small">{{ i.imported_by or '' }}</td>
+        <td class="num">{{ i.n_new }}</td><td class="num">{{ i.n_existing }}</td>
+        <td>{% if i.source not in ('history', 'history-output') and not i.undone_at and i.n_new %}
+          <form class="inline" method="post" action="/imports/{{ i.id }}/undo"><button class="danger" title="Remove the {{ i.n_new }} transaction(s) this import added">Undo</button></form>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

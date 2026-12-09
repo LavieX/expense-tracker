@@ -1215,3 +1215,100 @@ def db_import_history(db_path: str, source: str, fresh: bool) -> None:
     if bad:
         click.echo(f"\n{bad} month(s) have unexplained differences", err=True)
         sys.exit(2)
+
+
+@db_group.command(name="add-user")
+@click.argument("username")
+@click.option("--name", "display_name", default=None, help="Display name (defaults to username).")
+@click.option("--db", "db_path", default="data/budget.db", show_default=True)
+@click.password_option(help="Password (prompted if omitted).")
+def db_add_user(username: str, display_name: str | None, db_path: str, password: str) -> None:
+    """Create a Budget app login (or reset an existing user's password)."""
+    from expense_tracker import db as dbmod
+    from expense_tracker.web.auth import create_user
+
+    conn = dbmod.connect(Path.cwd() / db_path)
+    try:
+        create_user(conn, username, display_name or username, password)
+    except ValueError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    finally:
+        conn.close()
+    click.echo(f"User {username.strip().lower()!r} saved.")
+
+
+@db_group.command(name="sync")
+@click.option("--month", required=True, help="Processed month to push (YYYY-MM).")
+@click.option(
+    "--url",
+    default="http://budget.lab",
+    show_default=True,
+    envvar="BUDGET_URL",
+    help="Budget app base URL.",
+)
+@click.option(
+    "--local-db",
+    default=None,
+    help="Apply to a local database file instead of posting to the app.",
+)
+def db_sync(month: str, url: str, local_db: str | None) -> None:
+    """Push output/<month>.csv (with enrichment splits) into the Budget app.
+
+    Needs BUDGET_API_TOKEN in the environment when posting to the app.
+    """
+    import getpass
+    import os
+
+    from expense_tracker.config import load_config
+    from expense_tracker.sync import apply_payload, build_payload
+
+    try:
+        month = _validate_month(month)
+    except click.BadParameter as exc:
+        click.echo(f"Error: {exc.format_message()}", err=True)
+        sys.exit(1)
+    root = Path.cwd()
+    try:
+        payload, warnings = build_payload(load_config(root), root, month)
+    except FileNotFoundError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    for warning in warnings:
+        click.echo(f"Warning: {warning}", err=True)
+
+    if local_db:
+        from expense_tracker import db as dbmod
+
+        conn = dbmod.connect(root / local_db)
+        try:
+            result = apply_payload(conn, payload, getpass.getuser())
+        finally:
+            conn.close()
+        summary = {
+            "updated": result.updated,
+            "created": result.created,
+            "kept_user_edits": result.kept_user_edits,
+        }
+    else:
+        import httpx
+
+        token = os.environ.get("BUDGET_API_TOKEN", "")
+        if not token:
+            click.echo("Error: set BUDGET_API_TOKEN (see deploy/.env on the server)", err=True)
+            sys.exit(1)
+        resp = httpx.post(
+            f"{url.rstrip('/')}/api/sync",
+            json=payload,
+            headers={"Authorization": f"Bearer {token}", "X-Budget-User": getpass.getuser()},
+            timeout=120,
+        )
+        if resp.status_code != 200:
+            click.echo(f"Error: {resp.status_code} {resp.text[:200]}", err=True)
+            sys.exit(1)
+        summary = resp.json()
+    click.echo(
+        f"Synced {month}: {len(payload['groups'])} transactions sent; "
+        f"{summary['updated']} updated, {summary['created']} created, "
+        f"{summary['kept_user_edits']} left alone (edited in the app)"
+    )

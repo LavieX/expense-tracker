@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>{{ month|month_label }}</h1>
+{% include "_month_nav.html" %}
+
+<div class="grid kpis">
+  <div class="panel kpi"><div class="label">Spent</div><div class="value">{{ total_spent|money0 }}</div>
+    <div class="muted small">{{ (progress*100)|round|int }}% of month elapsed</div></div>
+  <div class="panel kpi"><div class="label">Budgeted (incl. carry)</div><div class="value">{{ total_budget|money0 }}</div>
+    {% if total_budget %}<div class="small {{ 'bad' if budgeted_spent > total_budget else 'good' }}">{{ (total_budget - budgeted_spent)|money0 }} left in budgeted categories</div>{% endif %}</div>
+  {% if forecast is not none %}
+  <div class="panel kpi"><div class="label">Forecast for month</div><div class="value">{{ forecast|money0 }}</div>
+    <div class="muted small">pace + {{ recurring_total|money0 }} recurring not yet posted</div></div>
+  {% endif %}
+  {% if income %}<div class="panel kpi"><div class="label">Income recorded</div><div class="value">{{ income|money0 }}</div></div>{% endif %}
+  {% if uncategorized %}<div class="panel kpi"><div class="label">Needs a category</div><div class="value warn">{{ uncategorized }}</div>
+    <div class="small"><a href="/transactions?month={{ month }}&uncategorized=1">Review</a></div></div>{% endif %}
+</div>
+
+{% if not has_budgets %}
+<div class="panel">No budgets yet. <a href="/budgets?month={{ month }}">Set up budgets</a> — suggestions come from your last 3, 6 and 12 months of spending.</div>
+{% endif %}
+
+<div class="grid two">
+<div class="panel">
+  <h2 style="margin-top:0">Budget progress</h2>
+  <table>
+    <thead><tr><th>Category</th><th style="width:40%">Progress</th><th class="num">Spent</th><th class="num">Available</th><th class="num">Left</th></tr></thead>
+    <tbody>
+    {% for s in budgeted %}
+      {% set pct = (s.spent / s.available * 100) if s.available > 0 else (100 if s.spent > 0 else 0) %}
+      {% set cls = 'bad' if s.remaining < 0 else ('warn' if pct > progress*100 + 10 else '') %}
+      <tr>
+        <td><a href="/reports/category/{{ s.category|urlencode }}">{{ s.category }}</a>
+          {% if s.rollover %}<span class="chip" title="Underspend rolls over">↻</span>{% endif %}
+          {% if s.carried_in < 0 %}<div class="small bad">{{ s.carried_in|money0 }} overspend carried in</div>
+          {% elif s.carried_in > 0 %}<div class="small good">+{{ s.carried_in|money0 }} rolled over</div>{% endif %}
+        </td>
+        <td><div class="bar"><div class="fill {{ cls }}" style="width: {{ [pct, 100]|min }}%"></div>
+          {% if progress > 0 and progress < 1 %}<div class="pace" style="left: {{ progress*100 }}%" title="Where you'd be at an even pace"></div>{% endif %}</div></td>
+        <td class="num"><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.spent|money0 }}</a></td>
+        <td class="num">{{ s.available|money0 }}</td>
+        <td class="num {{ 'bad' if s.remaining < 0 else 'good' }}">{{ s.remaining|money0 }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">No budgets for this month.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if unbudgeted %}
+  <h2>Unbudgeted spending</h2>
+  <table><tbody>
+  {% for s in unbudgeted %}
+    <tr><td><a href="/reports/category/{{ s.category|urlencode }}">{{ s.category }}</a></td>
+      <td class="num"><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.spent|money0 }}</a></td></tr>
+  {% endfor %}
+  </tbody></table>
+  {% endif %}
+</div>
+
+<div>
+  {% if recurring %}
+  <div class="panel">
+    <h2 style="margin-top:0">Recurring, not yet this month</h2>
+    <table><tbody>
+    {% for r in recurring %}<tr><td>{{ r.merchant }}<div class="muted small">{{ r.category }}</div></td><td class="num">{{ r.expected_cents|money0 }}</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+  {% endif %}
+  <div class="panel">
+    <h2 style="margin-top:0">Data freshness</h2>
+    <table><tbody>
+    {% for account, latest, imported in freshness %}
+      <tr><td>{{ account }}</td><td class="num">{{ latest }}</td></tr>
+    {% endfor %}
+    </tbody></table>
+    <p class="small"><a href="/imports">Import new bank files →</a></p>
+  </div>
+</div>
+</div>
+{% endblock %}

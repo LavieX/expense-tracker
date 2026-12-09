@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Transactions{% endblock %}
+{% block content %}
+<h1>Transactions</h1>
+<form class="filters" method="get" action="/transactions">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search merchant or item">
+  <select name="month"><option value="">All months</option>
+    {% for m in months %}<option value="{{ m }}" {{ 'selected' if m == f.month }}>{{ m|month_label }}</option>{% endfor %}</select>
+  <select name="category"><option value="">All categories</option>
+    {% for name, subs in choices %}<option {{ 'selected' if name == f.category }}>{{ name }}</option>{% endfor %}
+    <option {{ 'selected' if f.category == 'Uncategorized' }}>Uncategorized</option></select>
+  <select name="account"><option value="">All accounts</option>
+    {% for a in accounts %}<option {{ 'selected' if a == f.account }}>{{ a }}</option>{% endfor %}</select>
+  <label class="small"><input type="checkbox" name="uncategorized" value="1" {{ 'checked' if f.uncategorized }}> needs category</label>
+  <label class="small"><input type="checkbox" name="all" value="1" {{ 'checked' if f.include_inactive }}> include excluded</label>
+  <button>Filter</button>
+  {% if f.subcategory %}<input type="hidden" name="subcategory" value="{{ f.subcategory }}"><span class="chip">{{ f.subcategory }}</span>{% endif %}
+</form>
+<p class="muted small">{{ total }} line item(s){% if f.month or f.category %} · net {{ net|money }}{% endif %}
+  {% if llm_enabled %} ·
+  <form class="inline" method="post" action="/transactions/categorize-ai"><button class="secondary" title="Send uncategorized items to Claude">Categorize uncategorized with AI</button></form>{% endif %}</p>
+<div class="panel scroll">
+<table>
+  <thead><tr><th>Date</th><th>Merchant</th><th>Account</th><th class="num">Amount</th><th>Category</th></tr></thead>
+  <tbody>
+  {% for r in rows %}{% include "_txn_row.html" %}{% else %}
+  <tr><td colspan="5" class="muted">Nothing matches.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+{% if pages > 1 %}
+<div class="pager">
+  {% set base = request.url.remove_query_params('page') %}
+  {% if f.page > 1 %}<a class="btn secondary" href="{{ base.include_query_params(page=f.page-1) }}">‹ Newer</a>{% endif %}
+  <span class="muted">Page {{ f.page }} of {{ pages }}</span>
+  {% if f.page < pages %}<a class="btn secondary" href="{{ base.include_query_params(page=f.page+1) }}">Older ›</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Budget vs actual{% endblock %}
+{% block content %}
+<h1>Budget vs actual — {{ year }}</h1>
+{% include "_report_tabs.html" %}
+<div class="filters">{% for y in years %}<a class="btn {{ '' if y == year else 'secondary' }}" href="?year={{ y }}">{{ y }}</a>{% endfor %}</div>
+<div class="grid kpis">
+  <div class="panel kpi"><div class="label">Year-to-date spent</div><div class="value">{{ ytd_spent|money0 }}</div></div>
+  <div class="panel kpi"><div class="label">Year-to-date budget</div><div class="value">{{ ytd_budget|money0 if ytd_budget else '—' }}</div></div>
+  {% if ytd_budget %}<div class="panel kpi"><div class="label">Over / under</div><div class="value {{ 'bad' if ytd_spent > ytd_budget else 'good' }}">{{ (ytd_budget - ytd_spent)|money0 }}</div></div>{% endif %}
+</div>
+<div class="panel scroll">
+<p class="muted small">Each cell is spent / budget. Red = over the money available that month (budget + carry); green = under. Balance is what carries into next month.</p>
+<table>
+  <thead><tr><th>Category</th>{% for m in months %}<th class="num">{{ m|month_label }}</th>{% endfor %}<th class="num">YTD spent</th><th class="num">YTD budget</th><th class="num">Balance</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td><a href="/reports/category/{{ r.category|urlencode }}">{{ r.category }}</a></td>
+    {% for s in r.cells %}
+      {% set cls = '' %}
+      {% if s.available > 0 or s.budget %}{% set cls = 'cell-over' if s.remaining < 0 else 'cell-under' %}{% endif %}
+      <td class="num {{ cls }}" title="Budget {{ s.budget|money0 }}, carried {{ s.carried_in|money0 }}, spent {{ s.spent|money0 }}">
+        <a href="/transactions?month={{ s.month }}&category={{ r.category|urlencode }}">{{ s.spent|money0 }}</a>
+        {% if s.budget %}<div class="small muted">/ {{ s.available|money0 }}</div>{% endif %}
+      </td>
+    {% endfor %}
+      <td class="num">{{ r.ytd_spent|money0 }}</td>
+      <td class="num">{{ r.ytd_budget|money0 if r.ytd_budget else '—' }}</td>
+      <td class="num {{ 'bad' if r.balance < 0 else ('good' if r.balance > 0) }}">{{ r.balance|money0 if r.ytd_budget else '' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+  <tfoot><tr><th>Total</th>{% for m in months %}{% set t = totals[m] %}<th class="num">{{ t[1]|money0 }}{% if t[0] %}<div class="small muted">/ {{ t[0]|money0 }}</div>{% endif %}</th>{% endfor %}<th class="num">{{ ytd_spent|money0 }}</th><th class="num">{{ ytd_budget|money0 if ytd_budget else '—' }}</th><th></th></tr></tfoot>
+</table>
+</div>
+{% endblock %}

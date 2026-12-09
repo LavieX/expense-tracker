@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Year over year{% endblock %}
+{% block content %}
+<h1>Year over year</h1>
+{% include "_report_tabs.html" %}
+<div class="panel scroll">
+<p class="muted small">Totals per calendar year; months of data per year: {% for y in years %}{{ y }}: {{ month_counts[y] }}{{ ', ' if not loop.last }}{% endfor %}. Monthly averages account for partial years.</p>
+<table>
+  <thead><tr><th>Category</th>{% for y in years %}<th class="num">{{ y }}</th><th class="num">avg / mo</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for c in order %}
+    <tr><td><a href="/reports/category/{{ c|urlencode }}?months=24">{{ c }}</a></td>
+    {% for y in years %}{% set v = table[c].get(y, 0) %}
+      <td class="num">{{ v|money0 }}</td><td class="num muted">{{ (v // month_counts[y])|money0 if month_counts[y] else '' }}</td>
+    {% endfor %}</tr>
+  {% endfor %}
+  </tbody>
+  <tfoot><tr><th>Total spending</th>{% for y in years %}{% set t = namespace(v=0) %}{% for c in order %}{% set t.v = t.v + table[c].get(y, 0) %}{% endfor %}
+    <th class="num">{{ t.v|money0 }}</th><th class="num">{{ (t.v // month_counts[y])|money0 if month_counts[y] else '' }}</th>{% endfor %}</tr>
+  {% if income %}<tr><th>Income recorded</th>{% for y in years %}<th class="num good">{{ (-income.get(y, 0))|money0 }}</th><th></th>{% endfor %}</tr>{% endif %}
+  </tfoot>
+</table>
+</div>
+{% endblock %}

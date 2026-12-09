@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Trends{% endblock %}
+{% block head %}<script src="/static/chart.umd.min.js"></script>{% include "_chart_palette.html" %}{% endblock %}
+{% block content %}
+<h1>Spending trends</h1>
+{% include "_report_tabs.html" %}
+<div class="filters">{% for n in (6, 12, 24, 36) %}<a class="btn {{ '' if n == months else 'secondary' }}" href="?months={{ n }}">{{ n }} months</a>{% endfor %}</div>
+<div class="panel"><canvas id="trend" height="110"></canvas></div>
+<div class="panel scroll">
+<table>
+  <thead><tr><th>Category</th><th class="num">Total</th><th class="num">Monthly avg</th><th class="num">Min</th><th class="num">Max</th><th class="num">Last 3-mo avg</th><th class="num">vs earlier</th></tr></thead>
+  <tbody>
+  {% for s in stats %}
+    <tr><td><a href="/reports/category/{{ s.category|urlencode }}?months={{ months }}">{{ s.category }}</a></td>
+      <td class="num">{{ s.total|money0 }}</td><td class="num">{{ s.avg|int|money0 }}</td>
+      <td class="num muted">{{ s.min|money0 }}</td><td class="num muted">{{ s.max|money0 }}</td>
+      <td class="num">{{ s.recent_avg|int|money0 }}</td>
+      <td class="num {{ 'bad' if s.change and s.change > 0.15 else ('good' if s.change and s.change < -0.15) }}">{{ ('%+.0f%%'|format(s.change*100)) if s.change is not none else '—' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+budgetChartDefaults();
+const labels = {{ labels|tojson }};
+const series = {{ series|tojson }};
+const order = {{ order|tojson }};
+new Chart(document.getElementById('trend'), {
+  type: 'bar',
+  data: {
+    labels,
+    datasets: order.map((c, i) => ({ label: c, data: series[c].map(v => v / 100), backgroundColor: BUDGET_PALETTE[i % BUDGET_PALETTE.length], stack: 's' }))
+  },
+  options: {
+    responsive: true,
+    interaction: { mode: 'index', intersect: false },
+    plugins: { tooltip: { callbacks: { label: c => `${c.dataset.label}: ${budgetMoney(c.raw)}` } }, legend: { position: 'bottom' } },
+    scales: { x: { stacked: true }, y: { stacked: true, ticks: { callback: v => budgetMoney(v) } } }
+  }
+});
+</script>
+{% endblock %}

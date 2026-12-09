@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Activity{% endblock %}
+{% block content %}
+<h1>Activity</h1>
+<div class="grid two">
+<div class="panel scroll">
+  <h2 style="margin-top:0">Recent changes</h2>
+  <table><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>
+  {% for r in rows %}<tr><td class="nowrap small">{{ r.at[:16].replace('T', ' ') }}</td><td class="small">{{ r.username or 'system' }}</td><td class="small"><strong>{{ r.action }}</strong> {{ r.detail }}</td></tr>
+  {% else %}<tr><td colspan="3" class="muted">Nothing yet.</td></tr>{% endfor %}
+  </tbody></table>
+</div>
+<div class="panel scroll">
+  <h2 style="margin-top:0">Rules made in the app</h2>
+  <p class="muted small">Created with “all from merchant” on the Transactions page. Applied to future imports before the rules.toml rules.</p>
+  <table><tbody>
+  {% for r in rules %}<tr><td>{{ r.pattern }}</td><td class="small">{{ r.category }}{% if r.subcategory %}: {{ r.subcategory }}{% endif %}</td><td class="small muted">{{ r.created_by }}</td></tr>
+  {% else %}<tr><td class="muted">None yet.</td></tr>{% endfor %}
+  </tbody></table>
+</div>
+</div>
+{% endblock %}

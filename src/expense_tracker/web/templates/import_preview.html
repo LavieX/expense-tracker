@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Preview import{% endblock %}
+{% block content %}
+<h1>Preview: {{ preview.filename }}</h1>
+<div class="grid kpis">
+  <div class="panel kpi"><div class="label">Account</div><div class="value" style="font-size:17px">{{ preview.account.name }}</div></div>
+  <div class="panel kpi"><div class="label">New transactions</div><div class="value good">{{ preview.count('new') }}</div></div>
+  <div class="panel kpi"><div class="label">Already imported</div><div class="value">{{ preview.count('existing') }}</div></div>
+  <div class="panel kpi"><div class="label">Excluded (transfers, payroll…)</div><div class="value warn">{{ preview.count('excluded') }}</div></div>
+  {% if preview.date_range %}<div class="panel kpi"><div class="label">Dates in file</div><div class="value" style="font-size:16px">{{ preview.date_range[0] }} → {{ preview.date_range[1] }}</div></div>{% endif %}
+</div>
+{% if preview.errors %}
+<div class="panel bad"><strong>This file can't be imported:</strong><ul>{% for e in preview.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+<a href="/imports">Back</a></div>
+{% else %}
+<form class="panel" method="post" action="/imports/commit">
+  <input type="hidden" name="token" value="{{ token }}">
+  {% set uncats = preview.rows|selectattr('state', 'equalto', 'new')|selectattr('category', 'equalto', 'Uncategorized')|list|length %}
+  <p>{% if preview.count('new') %}Saving adds {{ preview.count('new') }} transaction(s).{% if uncats %} {{ uncats }} have no matching rule{% if llm_enabled %} and will be categorized by AI in the background{% else %} and will need a category{% endif %}.{% endif %}{% else %}Nothing new in this file.{% endif %}</p>
+  <button type="submit" {{ 'disabled' if not (preview.count('new') + preview.count('excluded')) }}>Save import</button>
+  <a class="btn secondary" href="/imports">Cancel</a>
+</form>
+{% endif %}
+{% if preview.warnings %}<details class="panel"><summary>{{ preview.warnings|length }} parser warning(s)</summary><ul class="small">{% for w in preview.warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>{% endif %}
+<div class="panel scroll">
+<table>
+  <thead><tr><th>Status</th><th>Date</th><th>Merchant</th><th class="num">Amount</th><th>Category (from rules)</th></tr></thead>
+  <tbody>
+  {% for r in preview.rows|sort(attribute='state', reverse=True) %}
+    <tr><td><span class="chip {{ r.state }}">{{ r.state }}</span></td><td class="nowrap">{{ r.txn_date }}</td><td>{{ r.merchant }}</td>
+      <td class="num {{ 'good' if r.amount_cents > 0 }}">{{ r.amount_cents|money }}</td>
+      <td class="small">{% if r.state == 'new' %}{{ r.category }}{% if r.subcategory %}: {{ r.subcategory }}{% endif %}{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

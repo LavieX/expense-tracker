@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Budgets{% endblock %}
+{% block content %}
+<h1>Budgets — {{ month|month_label }}</h1>
+{% include "_month_nav.html" %}
+<form method="post" action="/budgets" class="panel scroll" id="budget-form">
+  <input type="hidden" name="month" value="{{ month }}">
+  <p class="muted small">Overspending always carries into next month as money already spent. Tick <strong>Roll over</strong> to also carry <em>unspent</em> money forward for that category. Leave an amount blank for no budget.</p>
+  <p class="small">Fill from average spending:
+    <button type="button" class="secondary" data-fill="avg3">last 3 mo</button>
+    <button type="button" class="secondary" data-fill="avg6">last 6 mo</button>
+    <button type="button" class="secondary" data-fill="avg12">last 12 mo</button>
+    <button type="button" class="secondary" data-fill="last">last month</button>
+  </p>
+  <table>
+    <thead><tr><th>Category</th><th class="num">Budget</th><th>Roll over</th><th class="num">Carried in</th><th class="num">Spent so far</th><th class="num">Last month</th><th class="num">3-mo avg</th><th class="num">6-mo avg</th><th class="num">12-mo avg</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr data-last="{{ (r.last/100)|round|int if r.last > 0 else 0 }}" data-avg3="{{ (r.avg3/100)|int }}" data-avg6="{{ (r.avg6/100)|int }}" data-avg12="{{ (r.avg12/100)|int }}">
+        <td><a href="/reports/category/{{ r.category|urlencode }}">{{ r.category }}</a></td>
+        <td class="num"><input class="money-input" name="budget::{{ r.category }}" inputmode="decimal" value="{{ '%.0f'|format(r.budget/100) if r.budget is not none else '' }}" placeholder="—"></td>
+        <td><input type="checkbox" name="rollover::{{ r.category }}" {{ 'checked' if r.rollover }} aria-label="Roll over {{ r.category }}"></td>
+        <td class="num {{ 'bad' if r.carried_in < 0 else ('good' if r.carried_in > 0) }}">{{ r.carried_in|money0 if r.carried_in else '' }}</td>
+        <td class="num">{{ r.spent|money0 }}</td>
+        <td class="num muted">{{ r.last|money0 }}</td>
+        <td class="num muted">{{ r.avg3|money0 }}</td>
+        <td class="num muted">{{ r.avg6|money0 }}</td>
+        <td class="num muted">{{ r.avg12|money0 }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><th>Total</th><th class="num" id="budget-total">{{ total|money0 }}</th><th colspan="7"></th></tr></tfoot>
+  </table>
+  <p>Apply these amounts to
+    <select name="through">
+      {% for i in range(0, 13) %}{% set m = add_months(month, i) %}
+      <option value="{{ m }}">{% if i == 0 %}{{ month|month_label }} only{% else %}{{ month|month_label }} through {{ m|month_label }}{% endif %}</option>{% endfor %}
+    </select>
+    <button type="submit">Save budgets</button>
+  </p>
+</form>
+{% if planned %}
+<div class="panel">
+  <h2 style="margin-top:0">Planned totals</h2>
+  <table><tbody>
+  {% for m, total in planned %}<tr><td><a href="/budgets?month={{ m }}">{{ m|month_label }}</a></td><td class="num">{{ total|money0 }}</td></tr>{% endfor %}
+  </tbody></table>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const form = document.getElementById('budget-form');
+  const total = document.getElementById('budget-total');
+  function recompute() {
+    let sum = 0;
+    form.querySelectorAll('input.money-input').forEach(i => {
+      const v = parseFloat((i.value || '').replace(/[$,]/g, ''));
+      if (!isNaN(v)) sum += v;
+    });
+    total.textContent = '$' + Math.round(sum).toLocaleString();
+  }
+  form.addEventListener('input', recompute);
+  form.querySelectorAll('[data-fill]').forEach(btn => btn.addEventListener('click', () => {
+    const key = btn.dataset.fill;
+    form.querySelectorAll('tbody tr').forEach(tr => {
+      const v = parseInt(tr.dataset[key] || '0', 10);
+      tr.querySelector('input.money-input').value = v > 0 ? v : '';
+    });
+    recompute();
+  }));
+})();
+</script>
+{% endblock %}

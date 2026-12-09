@@ -1,0 +1,6 @@
+<div class="filters">
+  <a class="btn secondary" href="?month={{ add_months(month, -1) }}">‹ {{ add_months(month, -1)|month_label }}</a>
+  <strong>{{ month|month_label }}</strong>
+  <a class="btn secondary" href="?month={{ add_months(month, 1) }}">{{ add_months(month, 1)|month_label }} ›</a>
+  {% if month != today.strftime('%Y-%m') %}<a href="?">This month</a>{% endif %}
+</div>

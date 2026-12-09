@@ -1,0 +1,11 @@
+<script>
+window.BUDGET_PALETTE = ['#2f6fdb','#e8833a','#2a9d8f','#c0392b','#8e44ad','#d4a017','#16a085','#e84393',
+  '#7f8c8d','#6c5ce7','#00b894','#fd7e14','#0984e3','#b33771','#3d9970','#a0522d','#5f27cd','#ff6b6b','#1abc9c','#95a5a6'];
+window.budgetMoney = v => '$' + Math.round(v).toLocaleString();
+window.budgetChartDefaults = function () {
+  const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  Chart.defaults.color = dark ? '#9aa5b1' : '#5f6b7a';
+  Chart.defaults.borderColor = dark ? '#2a323c' : '#e1e5ea';
+  Chart.defaults.font.family = 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+};
+</script>

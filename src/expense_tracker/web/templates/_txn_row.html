@@ -1,0 +1,32 @@
+<tr id="item-{{ r.id }}">
+  <td class="nowrap">{{ r.txn_date }}</td>
+  <td>{{ r.bank_merchant }}
+    {% if r.seq %}<div class="small muted">{{ r.source or r.merchant }} item: {{ r.description }}</div>{% endif %}
+    {% if r.status != 'active' %}<span class="chip excluded">{{ r.status }}</span>{% endif %}
+  </td>
+  <td class="small muted">{{ r.account }}</td>
+  <td class="num {{ 'good' if r.amount_cents > 0 }}">{{ r.amount_cents|money }}</td>
+  <td>
+    {% if editing %}
+    <form class="inline" hx-post="/transactions/{{ r.id }}/category" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
+      <select name="choice" aria-label="Category" autofocus>
+        {% set current = r.category ~ '|' ~ r.subcategory %}
+        {% if r.category == 'Uncategorized' %}<option value="Uncategorized|" selected>Uncategorized</option>{% endif %}
+        {% for name, subs in choices %}
+          <optgroup label="{{ name }}">
+            <option value="{{ name }}|" {{ 'selected' if current == name ~ '|' }}>{{ name }}</option>
+            {% for s in subs %}<option value="{{ name }}|{{ s }}" {{ 'selected' if current == name ~ '|' ~ s }}>{{ name }}: {{ s }}</option>{% endfor %}
+          </optgroup>
+        {% endfor %}
+      </select>
+      {% if not r.seq %}<label class="small muted" title="Also recategorize every transaction from this merchant and use it for future imports"><input type="checkbox" name="apply_all" value="1"> all from merchant</label>{% endif %}
+      <button>Save</button>
+      <a href="#" class="small" hx-get="/transactions/{{ r.id }}/row" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">cancel</a>
+    </form>
+    {% else %}
+    <a href="#" class="{{ 'warn' if r.category == 'Uncategorized' or not r.subcategory }}" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Change category">{{ r.category }}{% if r.subcategory %}: {{ r.subcategory }}{% endif %}</a>
+    {% endif %}
+    {% if r.categorized_by == 'user' %}<span class="small tag-user" title="Set by {{ r.updated_by }}">✎</span>{% elif r.categorized_by == 'llm' %}<span class="small tag-llm" title="Categorized by AI">AI</span>{% endif %}
+    {% if note %}<span class="row-note">{{ note }}</span>{% endif %}
+  </td>
+</tr>

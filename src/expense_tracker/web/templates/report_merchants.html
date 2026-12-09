@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Merchants{% endblock %}
+{% block content %}
+<h1>Top merchants</h1>
+{% include "_report_tabs.html" %}
+<form class="filters" method="get">
+  <label>From <input type="month" name="start" value="{{ start }}"></label>
+  <label>To <input type="month" name="end" value="{{ end }}"></label>
+  <button>Show</button>
+</form>
+<div class="panel scroll">
+<table><thead><tr><th>#</th><th>Merchant</th><th class="num">Transactions</th><th class="num">Spent</th><th class="num">Avg / txn</th></tr></thead><tbody>
+{% for m, total, n in merchants %}
+<tr><td class="muted">{{ loop.index }}</td><td><a href="/transactions?q={{ m|urlencode }}">{{ m }}</a></td><td class="num">{{ n }}</td><td class="num">{{ total|money0 }}</td><td class="num muted">{{ (total // n)|money0 if n else '' }}</td></tr>
+{% endfor %}
+</tbody></table>
+</div>
+{% endblock %}

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Budget{% endblock %} · Budget</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js" defer></script>
+{% block head %}{% endblock %}
+</head>
+<body>
+{% if user %}
+<header class="top">
+  <a class="brand" href="/">Budget</a>
+  {% set path = request.url.path %}
+  <nav>
+    <a href="/" class="{{ 'on' if path == '/' }}">Dashboard</a>
+    <a href="/transactions" class="{{ 'on' if path.startswith('/transactions') }}">Transactions</a>
+    <a href="/budgets" class="{{ 'on' if path.startswith('/budgets') }}">Budgets</a>
+    <a href="/reports/budget" class="{{ 'on' if path.startswith('/reports') }}">Reports</a>
+    <a href="/imports" class="{{ 'on' if path.startswith('/imports') }}">Import</a>
+    <a href="/activity" class="{{ 'on' if path.startswith('/activity') }}">Activity</a>
+  </nav>
+  <div class="who">
+    <span>{{ display_name or user }}</span>
+    <form class="inline" method="post" action="/logout"><button class="secondary">Sign out</button></form>
+  </div>
+</header>
+{% endif %}
+<main>
+{% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>
