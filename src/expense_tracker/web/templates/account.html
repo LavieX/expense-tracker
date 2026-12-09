@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Account{% endblock %}
+{% block content %}
+<div class="panel login">
+  <h1>Change password</h1>
+  {% if error %}<div class="flash bad">{{ error }}</div>{% endif %}
+  <form method="post" action="/account">
+    <label for="c">Current password</label><input id="c" name="current" type="password" autocomplete="current-password" required>
+    <label for="n">New password (8+ characters)</label><input id="n" name="new" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="f">Confirm new password</label><input id="f" name="confirm" type="password" autocomplete="new-password" minlength="8" required>
+    <p><button type="submit">Change password</button></p>
+  </form>
+</div>
+{% endblock %}

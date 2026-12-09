@@ -204,3 +204,22 @@ def test_money_helpers() -> None:
     assert parse_dollars("") is None
     with pytest.raises(ValueError):
         parse_dollars("abc")
+
+
+def test_change_password(client: TestClient, settings: Settings) -> None:
+    assert client.get("/account").status_code == 200
+    bad = client.post(
+        "/account", data={"current": "wrong", "new": "newpass123", "confirm": "newpass123"}
+    )
+    assert "Current password is wrong" in bad.text
+    mismatch = client.post(
+        "/account", data={"current": "correct horse", "new": "newpass123", "confirm": "x"}
+    )
+    assert "match" in mismatch.text
+    ok = client.post(
+        "/account",
+        data={"current": "correct horse", "new": "newpass123", "confirm": "newpass123"},
+    )
+    assert "Password changed" in ok.text
+    conn = db.connect(settings.db_path)
+    assert authenticate(conn, "lavie", "newpass123") is not None

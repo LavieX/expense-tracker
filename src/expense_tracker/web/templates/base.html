@@ -22,7 +22,7 @@
     <a href="/activity" class="{{ 'on' if path.startswith('/activity') }}">Activity</a>
   </nav>
   <div class="who">
-    <span>{{ display_name or user }}</span>
+    <a href="/account" title="Change password">{{ display_name or user }}</a>
     <form class="inline" method="post" action="/logout"><button class="secondary">Sign out</button></form>
   </div>
 </header>

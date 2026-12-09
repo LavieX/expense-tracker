@@ -1,0 +1,22 @@
+# Lives at /opt/budget/compose.yaml on VM 140 (budget.lab).
+#   /opt/budget/app      repository copy (build context)
+#   /opt/budget/config   config.toml, rules.toml, categories.toml (read-only)
+#   /opt/budget/data     budget.db (SQLite, WAL)
+#   /opt/budget/.env     BUDGET_SECRET, BUDGET_API_TOKEN, CLAUDE_CODE_OAUTH_TOKEN
+services:
+  budget:
+    build:
+      context: ./app
+      dockerfile: deploy/Dockerfile
+    image: budget:latest
+    container_name: budget
+    restart: unless-stopped
+    ports:
+      - "80:8000"
+    env_file: .env
+    volumes:
+      - ./data:/data
+      - ./config:/config:ro
+      - claude-home:/home/budget/.claude
+volumes:
+  claude-home: {}

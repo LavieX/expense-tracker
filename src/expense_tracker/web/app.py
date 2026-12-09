@@ -236,6 +236,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
 
+    @app.get("/account", response_class=HTMLResponse)
+    def account_page(request: Request, user: User):
+        return render(request, "account.html", error=None)
+
+    @app.post("/account", response_model=None)
+    def change_password(
+        request: Request,
+        conn: Conn,
+        user: User,
+        current: Annotated[str, Form()],
+        new: Annotated[str, Form()],
+        confirm: Annotated[str, Form()],
+    ) -> Response:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (user,)).fetchone()
+        if row is None or auth.authenticate(conn, user, current) is None:
+            return render(request, "account.html", error="Current password is wrong")
+        if new != confirm:
+            return render(request, "account.html", error="New passwords don't match")
+        try:
+            auth.create_user(conn, user, row["display_name"], new)
+        except ValueError as exc:
+            return render(request, "account.html", error=str(exc))
+        with conn:
+            db.audit(conn, user, "password", "changed own password")
+        flash(request, "Password changed")
+        return RedirectResponse("/", status_code=303)
+
     # ------------------------------------------------------------- dashboard
 
     @app.get("/", response_class=HTMLResponse)

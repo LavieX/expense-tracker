@@ -1,6 +1,6 @@
 # Budget — household budgeting app (design)
 
-Status: **draft, 2026-12-09.** A simplified, self-hosted take on Mint-style
+Status: **MVP deployed 2026-12-09** (see `deploy/README.md`). A simplified, self-hosted take on Mint-style
 budgeting built on top of the existing `expense_tracker` pipeline.
 
 ## Goals
@@ -27,7 +27,7 @@ should work on phones).
 | Ingestion | Multiple times a month: **web upload** and **Slack (`tobey.fam`) file drop**; CLI stays for enrichment. |
 | Budgets | Monthly per category; **rollover is a per-category flag**. |
 | Overspend | Carries into next month as **already-spent dollars** (budget 100, spent 150 → next month 100 with 50 used). |
-| LLM categorization | Proposed: Anthropic API key via `AnthropicAdapter` (< $1/mo). Alternative: Max plan via `claude setup-token`. **Pending.** |
+| LLM categorization | **Max plan via the `claude` CLI** (`claude setup-token` → `CLAUDE_CODE_OAUTH_TOKEN`); revisit the API-key adapter if it proves fragile. |
 
 ## Architecture
 
@@ -47,9 +47,10 @@ should work on phones).
 - **One codebase.** The app lives in this repo as `src/expense_tracker/web/`
   (plus `budget/` service bits as needed) and imports the existing parsers,
   rule engine, taxonomy and LLM adapters. The CLI keeps working.
-- **Stack:** FastAPI, SQLAlchemy 2 + Alembic, SQLite (WAL mode), Jinja2 +
-  HTMX, Chart.js, argon2 password hashing, signed-cookie sessions. No JS
-  build step.
+- **Stack (as built):** FastAPI, stdlib `sqlite3` (WAL) with numbered
+  migrations in `db.py` (`PRAGMA user_version`), Jinja2 + HTMX, Chart.js
+  (both vendored under `web/static`), stdlib scrypt password hashing,
+  signed-cookie sessions. No JS build step.
 - **Rules stay in `rules.toml`** (versioned in git, readable by the CLI).
   The app writes `[user_rules]`/`[learned_rules]` through the existing
   `categorizer` functions, never by hand. *(Open: whether the server copy is
@@ -161,7 +162,7 @@ Unbudgeted spending shows in its own bucket so nothing disappears.
 
 ## Deployment
 
-- Proxmox VM 140, Debian 13, 2 vCPU / 2 GB RAM / 20 GB disk, `192.168.50.40`.
+- Proxmox VM 140, Ubuntu 24.04 (VM 130's pattern), 2 vCPU / 2 GB RAM / 20 GB disk, `192.168.50.40`.
 - Docker Compose: `app` (uvicorn), `slackbot`, optional `caddy` for TLS
   with an internal CA. LAN + Tailscale only; no port forwards.
 - Update homelab docs: AdGuard rewrite `budget.lab`, `bin/lab-hosts.txt`,
@@ -190,3 +191,25 @@ Unbudgeted spending shows in its own bucket so nothing disappears.
 - Overspend carry for non-rollover categories (assumed: yes).
 - Rules storage on the server: git checkout vs DB-backed.
 - Slack import: confirm-before-commit vs auto-commit-with-undo.
+
+## As built (MVP, 2026-12-09)
+
+| Module | Role |
+|---|---|
+| `identity.py` | `identity_key` + per-file `occurrence`; `reconcile()` count-based upsert |
+| `db.py` | schema + migrations (bank_transactions, line_items, legacy_ids, imports, budgets, category_settings, users, app_rules, audit_log, staged_uploads) |
+| `history.py` | `expense db import-history --from sheet`: all input CSVs + every Sheet row; per-month reconciliation |
+| `budgeting.py` | pure rollover/overspend math, budget suggestions |
+| `ingest.py` | upload preview/commit/undo, account auto-detect, app rules → rules.toml → Claude CLI |
+| `sync.py` | `expense db sync` / `POST /api/sync`: push a locally closed month (with splits) |
+| `web/` | FastAPI app, templates, vendored HTMX + Chart.js |
+
+**History import result (2026-12-09):** 39 bank CSVs → 6,227 distinct bank
+transactions; 7,523 Sheet rows → 7,436 line items. 87 Sheet rows (≈$16.5k:
+Feb 2025 $2,048, Nov 2025 $367, Feb 2026 $7,466, Mar 2026 $6,583) were legacy
+double counts from overlapping input files and are stored once. Every other
+month matches the Sheet to the cent.
+
+Resolved open questions: overspend carries for all categories (rollover only
+governs underspend); rules made in the app live in the DB (`app_rules`);
+Slack ingestion is deferred — web upload is the MVP path.

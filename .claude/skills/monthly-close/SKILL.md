@@ -127,14 +127,25 @@ corrected CSV and re-run. If corrections were learned, re-run step 3 so
 the output reflects the new rules. For one-off fixes directly in the sheet,
 `expense update` patches single rows (validated against the taxonomy too).
 
-## 6. GATE — push
+## 6. GATE — sync to the Budget app
 
-Confirm before writing to the real Google Sheet, then upsert only this
-month (never `--all` unless explicitly requested):
+As of 2026-12-09 the **Budget web app** (<http://budget.lab>, VM 140; see
+`deploy/README.md`) is the source of truth; the Google Sheet is kept for
+posterity and no longer pushed. Confirm with the user, then push the
+processed month (categories + Amazon/Target/Venmo splits) into the app:
 
 ```
-.venv/bin/expense push --month $MONTH --verbose
+export BUDGET_API_TOKEN=...   # ask the user, or: ssh budget@budget.lab 'grep API /opt/budget/.env'
+.venv/bin/expense db sync --month $MONTH
 ```
+
+It attaches line items to bank rows the app already has (from weekly web
+uploads) by position-independent identity, creates any it doesn't, and
+never overwrites rows someone edited in the app (reported as "left alone").
+If rules.toml changed during the close, run `deploy/deploy.sh` so the app's
+upload categorization uses the new rules too.
+
+Only push to the Sheet (`expense push --month $MONTH`) if the user asks.
 
 ## 7. Report (optional) and recap
 
@@ -146,6 +157,12 @@ python3 reports/monthly_report.py $MONTH
 ```
 
 ## 8. Re-close the previous month (Chase boundary days)
+
+(With the app, boundary days are handled automatically: uploads are filed by
+transaction date and deduplicated by identity. Re-processing the prior month
+locally and re-running `expense db sync --month <prev>` is still how its
+splits/categories reach the app.)
+
 
 Chase exports follow the **statement cycle** (~29th to ~29th), not the
 calendar month, so the last day or two of every month only arrive in the
