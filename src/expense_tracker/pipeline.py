@@ -135,7 +135,7 @@ def run(
     transactions = cat_result.transactions
 
     # -- Stage 6: Detect recurring --------------------------------------------
-    recurring_result = _detect_recurring_stage(transactions, root, config, rules)
+    recurring_result = _detect_recurring_stage(transactions, root, config, rules, month)
     all_warnings.extend(recurring_result.warnings)
     all_errors.extend(recurring_result.errors)
     transactions = recurring_result.transactions
@@ -234,9 +234,7 @@ def _filter_month(transactions: list[Transaction], month: str) -> StageResult:
     else:
         last_day = date(year_int, mon_int + 1, 1) - timedelta(days=1)
 
-    filtered = [
-        txn for txn in transactions if first_day <= txn.date <= last_day
-    ]
+    filtered = [txn for txn in transactions if first_day <= txn.date <= last_day]
 
     return StageResult(transactions=filtered)
 
@@ -371,8 +369,6 @@ def _detect_transfers(
     return StageResult(transactions=transactions)
 
 
-
-
 def _detect_retailer_source(retailer_hint: str, merchant: str) -> str:
     """Determine the retailer source tag from enrichment data or merchant name.
 
@@ -449,9 +445,7 @@ def _enrich(
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
-            warnings.append(
-                f"Could not read enrichment cache for {txn.transaction_id}: {exc}"
-            )
+            warnings.append(f"Could not read enrichment cache for {txn.transaction_id}: {exc}")
             result.append(txn)
             continue
 
@@ -463,9 +457,7 @@ def _enrich(
 
         # Determine the retailer source from the enrichment data or
         # the parent transaction's merchant name.
-        enrichment_source = _detect_retailer_source(
-            data.get("retailer", ""), txn.merchant
-        )
+        enrichment_source = _detect_retailer_source(data.get("retailer", ""), txn.merchant)
 
         # Build split transactions
         splits: list[Transaction] = []
@@ -477,10 +469,7 @@ def _enrich(
             # merchant for enriched splits.  The product-specific name
             # lives in the description field so categorization rules can
             # match against it.
-            if enrichment_source:
-                enriched_merchant = enrichment_source
-            else:
-                enriched_merchant = item.get("merchant", txn.merchant)
+            enriched_merchant = enrichment_source or item.get("merchant", txn.merchant)
             split_txn = Transaction(
                 transaction_id=f"{txn.transaction_id}-{i}",
                 date=txn.date,
@@ -529,21 +518,38 @@ def _categorize(
     to override generic retailer rules for enriched transactions from
     multi-product retailers like Amazon and Target.
 
-    LLM fallback (tier 2) is not implemented in this module.  The
-    ``categorizer`` module will handle that when available.
+    An enriched split whose *only* match is generic (e.g. ``AMAZON`` ->
+    bare ``Shopping``) is left Uncategorized so the LLM tier can classify
+    it from the product description -- applying the generic rule here
+    would make it final and the LLM would never see it (this produced ~90
+    blank-subcategory Amazon/Target items a month).  Under ``--no-llm`` the
+    categorizer's rule fallback still applies the generic rule.
+
+    The LLM tier itself lives in ``categorizer.categorize`` (CLI layer).
     """
+    from expense_tracker.categorizer import _is_generic_category
     from expense_tracker.categorizer import match_rules as cat_match_rules
 
+    deferred = 0
     for txn in transactions:
         if txn.category != "Uncategorized":
             continue
         match = cat_match_rules(txn.merchant, rules, description=txn.description)
-        if match is not None:
-            txn.category = match.category
-            txn.subcategory = match.subcategory
-            txn.is_recurring = match.recurring
+        if match is None:
+            continue
+        if txn.split_from and _is_generic_category(match):
+            deferred += 1
+            continue
+        txn.category = match.category
+        txn.subcategory = match.subcategory
+        txn.is_recurring = match.recurring
 
-    return StageResult(transactions=transactions)
+    warnings = []
+    if deferred:
+        warnings.append(
+            f"Deferred {deferred} enriched item(s) with only a generic rule match to the LLM"
+        )
+    return StageResult(transactions=transactions, warnings=warnings)
 
 
 def _detect_recurring_stage(
@@ -551,6 +557,7 @@ def _detect_recurring_stage(
     root: Path,
     config: AppConfig,
     rules: list[MerchantRule],
+    month: str | None = None,
 ) -> StageResult:
     """Stage 6: auto-detect recurring merchants from historical data.
 
@@ -565,7 +572,7 @@ def _detect_recurring_stage(
 
     # Detect recurring merchants from historical data
     try:
-        recurring_merchants = detect_recurring(transactions, output_dir)
+        recurring_merchants = detect_recurring(transactions, output_dir, exclude_month=month)
     except Exception as exc:
         # Don't fail the pipeline if recurring detection fails
         return StageResult(
@@ -608,18 +615,3 @@ def _detect_recurring_stage(
         warnings.append(f"Auto-flagged {auto_flagged} recurring transaction(s)")
 
     return StageResult(transactions=transactions, warnings=warnings)
-
-
-def _match_rules(merchant: str, rules: list[MerchantRule]) -> MerchantRule | None:
-    """Find the best matching rule for *merchant*.
-
-    Strategy: case-insensitive substring, longest pattern wins.  Ties are
-    broken by list order (user rules come first in *rules*).
-    """
-    merchant_upper = merchant.upper()
-    best: MerchantRule | None = None
-    for rule in rules:
-        if rule.pattern.upper() in merchant_upper:
-            if best is None or len(rule.pattern) > len(best.pattern):
-                best = rule
-    return best

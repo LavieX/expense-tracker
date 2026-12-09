@@ -463,6 +463,38 @@ class TestPrintSummary:
 
         assert "1 transaction(s) categorized but missing a subcategory" in output
 
+    def test_missing_subcategory_groups_are_listed(self, capsys):
+        """Missing-subcategory rows are grouped; enriched splits show the product."""
+        txns = [
+            _make_txn(
+                category="Shopping",
+                merchant="Amazon",
+                description="Dog Leash",
+                split_from="parent1",
+                amount=Decimal("-12.00"),
+                row_ordinal=0,
+            ),
+            _make_txn(
+                category="Shopping",
+                merchant="Amazon",
+                description="Dog Leash",
+                split_from="parent2",
+                amount=Decimal("-8.00"),
+                row_ordinal=1,
+            ),
+            _make_txn(category="Business", merchant="CANVA", row_ordinal=2),
+            _make_txn(category="Shopping", subcategory="General", row_ordinal=3),
+        ]
+        result = self._make_pipeline_result(transactions=txns)
+        print_summary(result, "2026-01")
+        output = capsys.readouterr().out
+
+        section = output.split("Missing subcategory (top 2):")[1].split("Spending by category:")[0]
+        assert "Shopping | Amazon: Dog Leash" in section
+        assert "(2 txns, $20.00)" in section
+        assert "Business | CANVA" in section
+        assert "General" not in section
+
     def test_missing_subcategory_ignores_category_with_no_subcategories(self, capsys):
         """A category that structurally has no subcategories (per
         categories.toml, e.g. "Insurance") isn't flagged as missing one.
@@ -527,7 +559,7 @@ class TestPrintSummary:
         # Categorized store should NOT appear in the uncategorized list
         assert (
             "CATEGORIZED STORE"
-            not in output.split("Top uncategorized merchants:")[1].split("Spending by category:")[0]
+            not in output.split("Top uncategorized merchants:")[1].split("\n\n")[0]
         )
 
     def test_spending_by_category(self, capsys):

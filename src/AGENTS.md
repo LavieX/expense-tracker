@@ -11,18 +11,20 @@ rationale lives in `docs/architecture.md`.
 | `pipeline.py` | Stage orchestration, pure functions | `run(month, config, categories, rules, root, exclude_patterns)` |
 | `parsers/` | Per-bank CSV → `Transaction` | `parse(file_path, institution, account) -> StageResult`, `PARSERS` registry |
 | `categorizer.py` | Rule matching + learn workflow | `match_rules`, `categorize`, `learn` |
+| `taxonomy.py` | Validate names against `categories.toml` (depends only on `models`) | `validate_category_choice`, `find_invalid_rules` |
 | `llm.py` | LLM adapters | `ClaudeCodeAdapter` (primary), `AnthropicAdapter`, `NullAdapter` |
 | `config.py` | TOML load/save, `expense init` scaffolding | `load_config`, `load_rules`, `save_learned_rules` |
 | `recurring.py` | Recurring-merchant auto-detection from historical CSVs | `detect_recurring` |
 | `export.py` | Monthly CSV + stdout summary | `export`, `print_summary` |
 | `sheets.py` | Google Sheets push (month upsert) | `push_to_sheets` |
 | `enrichment/` | Retailer scrapers → cache JSON | `AmazonEnrichmentProvider`, `enrich_target`, `enrich_venmo` |
-| `download/` | Playwright bank CSV downloaders | `download_chase`, `download_capital_one`, `download_elevations` |
+| `download/` | Playwright bank CSV downloaders — **unused**: bank bot detection wins; the user downloads manually | `download_chase`, `download_capital_one`, `download_elevations` |
 
 ## Dependency Rules
 
 - `models.py` imports nothing from the package. Everything may import it.
-- `config.py`, parsers, `categorizer.py` depend only on `models.py` (+ stdlib/vendored libs).
+- `config.py`, parsers, `taxonomy.py` depend only on `models.py` (+ stdlib/vendored libs);
+  `categorizer.py` depends on `models.py` and `taxonomy.py`.
 - The dependency graph must stay acyclic and shallow. `pipeline.py` orchestrates;
   `cli.py` is the only place that wires LLM adapters, export, and sheets together.
 - Pipeline stages are pure functions `(list[Transaction], ...) -> StageResult`.
@@ -63,3 +65,8 @@ rationale lives in `docs/architecture.md`.
   defensive (bot detection, session expiry) and never log credentials.
   `download/base.py` reads credentials from Proton Pass (`pass-cli`) only.
 - Amounts are `Decimal`; construct from `str`, never `float`.
+- **Taxonomy is enforced, not advisory.** LLM suggestions with unknown
+  names are dropped (category → stays Uncategorized; subcategory → blank),
+  `learn` rejects off-taxonomy corrections, and `process` warns about
+  off-taxonomy rules. A blank subcategory is legitimate: it marks a
+  *generic* rule (e.g. `AMAZON`), which is what lets description rules win.

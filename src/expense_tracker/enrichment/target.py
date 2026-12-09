@@ -25,6 +25,7 @@ inside the cache/auth directory so the DOM can be inspected offline.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -58,29 +59,31 @@ logger = logging.getLogger(__name__)
 # it does not appear elsewhere on the page.  We use its *parent* div (the
 # one with the CSS-module ``orderCard`` class) as the card boundary so that
 # ``inner_text()`` captures date, total, order ID, and fulfillment info.
-ORDER_CARD_SELECTOR = ", ".join([
-    # 2025-2026 live selector -- parent of data-test="order-details-link"
-    # Matches the CSS-modules class ``styles_orderCard__<hash>``.
-    'div[class*="orderCard"]',
-    'div[class*="OrderCard"]',
-    # NOTE: Do NOT include ``[data-test="order-details-link"]`` or
-    # ``[data-test="store-order-details-link"]`` here. Those are *children*
-    # of the ``orderCard`` div, so including them causes ``query_selector_all``
-    # to return both parent and child for the same order, double-counting cards.
-    # Legacy / future-proof selectors
-    '[data-test="@web/account/OrderCard"]',
-    '[data-test="@web/account/OrderHistoryCard"]',
-    '[data-test="@web/orders/OrderCard"]',
-    '[data-test="order-card"]',
-    '[data-test="orderCard"]',
-    '[data-testid="order-card"]',
-    '[data-testid="orderCard"]',
-    '[data-testid="order-history-card"]',
-    '[data-component="OrderCard"]',
-    'section[class*="OrderCard"]',
-    'div[class*="order-card"]',
-    'article[data-test]',
-])
+ORDER_CARD_SELECTOR = ", ".join(
+    [
+        # 2025-2026 live selector -- parent of data-test="order-details-link"
+        # Matches the CSS-modules class ``styles_orderCard__<hash>``.
+        'div[class*="orderCard"]',
+        'div[class*="OrderCard"]',
+        # NOTE: Do NOT include ``[data-test="order-details-link"]`` or
+        # ``[data-test="store-order-details-link"]`` here. Those are *children*
+        # of the ``orderCard`` div, so including them causes ``query_selector_all``
+        # to return both parent and child for the same order, double-counting cards.
+        # Legacy / future-proof selectors
+        '[data-test="@web/account/OrderCard"]',
+        '[data-test="@web/account/OrderHistoryCard"]',
+        '[data-test="@web/orders/OrderCard"]',
+        '[data-test="order-card"]',
+        '[data-test="orderCard"]',
+        '[data-testid="order-card"]',
+        '[data-testid="orderCard"]',
+        '[data-testid="order-history-card"]',
+        '[data-component="OrderCard"]',
+        'section[class*="OrderCard"]',
+        'div[class*="order-card"]',
+        "article[data-test]",
+    ]
+)
 
 # Selector that indicates the page has loaded (order cards *or* empty state).
 #
@@ -89,49 +92,51 @@ ORDER_CARD_SELECTOR = ", ".join([
 # the order cards themselves finish rendering.  We put tabs first because
 # they render immediately; the order-card selectors follow for pages that
 # skip tabs (e.g. accounts with only one tab, or future redesigns).
-PAGE_READY_SELECTOR = ", ".join([
-    # 2025-2026 live tab selectors (render before order cards)
-    '[data-test="tabOnline"]',
-    '[data-test="tabInstore"]',
-    # Tab content panel (visible once the SPA mounts the order-history view)
-    '[data-test^="tab-tabContent-tab-"]',
-    # Order card selectors (render after tab content loads)
-    'div[class*="orderCard"]',
-    'div[class*="OrderCard"]',
-    '[data-test="order-details-link"]',
-    '[data-test="store-order-details-link"]',
-    # Page-level layout wrapper (present once orders section renders)
-    'div[class*="styledPageLayout"]',
-    # Legacy / future-proof order-card selectors
-    '[data-test="@web/account/OrderCard"]',
-    '[data-test="@web/account/OrderHistoryCard"]',
-    '[data-test="@web/orders/OrderCard"]',
-    '[data-test="order-card"]',
-    '[data-test="orderCard"]',
-    '[data-testid="order-card"]',
-    '[data-testid="orderCard"]',
-    '[data-testid="order-history-card"]',
-    # Empty-state / no-orders indicators
-    '[data-test="@web/account/NoOrders"]',
-    '[data-test="@web/orders/EmptyState"]',
-    '[data-test="no-orders"]',
-    '[data-test="noOrders"]',
-    '[data-test="empty-orders"]',
-    '[data-testid="no-orders"]',
-    '[data-testid="empty-orders"]',
-    # Legacy fallbacks
-    '[data-component="OrderCard"]',
-    'section[class*="OrderCard"]',
-    'div[class*="order-card"]',
-    '.h-padding-t-tight',
-    # Very broad: the account page wrapper itself (ensures we at least
-    # detect the page rendered *something*).
-    '[data-test="@web/account/AccountOrdersPage"]',
-    '[data-test="@web/account/OrderHistoryPage"]',
-    '[data-test="accountOrdersPage"]',
-    '[data-testid="order-history-page"]',
-    'main[role="main"]',
-])
+PAGE_READY_SELECTOR = ", ".join(
+    [
+        # 2025-2026 live tab selectors (render before order cards)
+        '[data-test="tabOnline"]',
+        '[data-test="tabInstore"]',
+        # Tab content panel (visible once the SPA mounts the order-history view)
+        '[data-test^="tab-tabContent-tab-"]',
+        # Order card selectors (render after tab content loads)
+        'div[class*="orderCard"]',
+        'div[class*="OrderCard"]',
+        '[data-test="order-details-link"]',
+        '[data-test="store-order-details-link"]',
+        # Page-level layout wrapper (present once orders section renders)
+        'div[class*="styledPageLayout"]',
+        # Legacy / future-proof order-card selectors
+        '[data-test="@web/account/OrderCard"]',
+        '[data-test="@web/account/OrderHistoryCard"]',
+        '[data-test="@web/orders/OrderCard"]',
+        '[data-test="order-card"]',
+        '[data-test="orderCard"]',
+        '[data-testid="order-card"]',
+        '[data-testid="orderCard"]',
+        '[data-testid="order-history-card"]',
+        # Empty-state / no-orders indicators
+        '[data-test="@web/account/NoOrders"]',
+        '[data-test="@web/orders/EmptyState"]',
+        '[data-test="no-orders"]',
+        '[data-test="noOrders"]',
+        '[data-test="empty-orders"]',
+        '[data-testid="no-orders"]',
+        '[data-testid="empty-orders"]',
+        # Legacy fallbacks
+        '[data-component="OrderCard"]',
+        'section[class*="OrderCard"]',
+        'div[class*="order-card"]',
+        ".h-padding-t-tight",
+        # Very broad: the account page wrapper itself (ensures we at least
+        # detect the page rendered *something*).
+        '[data-test="@web/account/AccountOrdersPage"]',
+        '[data-test="@web/account/OrderHistoryPage"]',
+        '[data-test="accountOrdersPage"]',
+        '[data-testid="order-history-page"]',
+        'main[role="main"]',
+    ]
+)
 
 # Sub-selectors used inside an order card element.
 #
@@ -145,72 +150,82 @@ PAGE_READY_SELECTOR = ", ".join([
 # below serve as *fallback only* and are ordered from most-specific to
 # least-specific.
 
-ORDER_DATE_SELECTOR = ", ".join([
-    # 2025-2026: date is in the first <p> child with bold styling
-    'p.h-text-bold.h-text-lg',
-    # Legacy data-test selectors
-    '[data-test="@web/account/OrderDate"]',
-    '[data-test="order-date"]',
-    '[data-test="orderDate"]',
-    '[data-testid="order-date"]',
-    '[data-testid="orderDate"]',
-    'time[datetime]',
-    'span[class*="orderDate"]',
-    'span[class*="OrderDate"]',
-    'div[class*="orderDate"]',
-])
+ORDER_DATE_SELECTOR = ", ".join(
+    [
+        # 2025-2026: date is in the first <p> child with bold styling
+        "p.h-text-bold.h-text-lg",
+        # Legacy data-test selectors
+        '[data-test="@web/account/OrderDate"]',
+        '[data-test="order-date"]',
+        '[data-test="orderDate"]',
+        '[data-testid="order-date"]',
+        '[data-testid="orderDate"]',
+        "time[datetime]",
+        'span[class*="orderDate"]',
+        'span[class*="OrderDate"]',
+        'div[class*="orderDate"]',
+    ]
+)
 
-ORDER_NUMBER_SELECTOR = ", ".join([
-    # Legacy data-test selectors (the 2025-2026 In-store cards do not have a
-    # separate order-number element; Online cards show it as a ``<p>`` that
-    # also carries ``h-padding-b-default`` -- but that class is shared by the
-    # price paragraph on In-store cards, so we must NOT use it as a selector).
-    '[data-test="@web/account/OrderNumber"]',
-    '[data-test="order-number"]',
-    '[data-test="orderNumber"]',
-    '[data-testid="order-number"]',
-    '[data-testid="orderNumber"]',
-    'span[class*="orderNumber"]',
-    'span[class*="OrderNumber"]',
-])
+ORDER_NUMBER_SELECTOR = ", ".join(
+    [
+        # Legacy data-test selectors (the 2025-2026 In-store cards do not have a
+        # separate order-number element; Online cards show it as a ``<p>`` that
+        # also carries ``h-padding-b-default`` -- but that class is shared by the
+        # price paragraph on In-store cards, so we must NOT use it as a selector).
+        '[data-test="@web/account/OrderNumber"]',
+        '[data-test="order-number"]',
+        '[data-test="orderNumber"]',
+        '[data-testid="order-number"]',
+        '[data-testid="orderNumber"]',
+        'span[class*="orderNumber"]',
+        'span[class*="OrderNumber"]',
+    ]
+)
 
-ORDER_TOTAL_SELECTOR = ", ".join([
-    # 2025-2026: total is the second <p> inside the card, between date and order#
-    # It uses h-text-grayDark and h-text-md but NOT h-padding-b-default (that's the order#)
-    # and NOT h-text-bold (that's the date).  No unique selector exists, so regex is primary.
-    # Legacy data-test selectors
-    '[data-test="@web/account/OrderTotal"]',
-    '[data-test="order-total"]',
-    '[data-test="orderTotal"]',
-    '[data-testid="order-total"]',
-    '[data-testid="orderTotal"]',
-    'span[class*="orderTotal"]',
-    'span[class*="OrderTotal"]',
-])
+ORDER_TOTAL_SELECTOR = ", ".join(
+    [
+        # 2025-2026: total is the second <p> inside the card, between date and order#
+        # It uses h-text-grayDark and h-text-md but NOT h-padding-b-default (that's the order#)
+        # and NOT h-text-bold (that's the date).  No unique selector exists, so regex is primary.
+        # Legacy data-test selectors
+        '[data-test="@web/account/OrderTotal"]',
+        '[data-test="order-total"]',
+        '[data-test="orderTotal"]',
+        '[data-testid="order-total"]',
+        '[data-testid="orderTotal"]',
+        'span[class*="orderTotal"]',
+        'span[class*="OrderTotal"]',
+    ]
+)
 
-FULFILLMENT_TYPE_SELECTOR = ", ".join([
-    # 2025-2026: fulfillment status is inside a heading span
-    'span.h-text-grayDarkest',
-    'h2 span.h-text-grayDarkest',
-    # Legacy data-test selectors
-    '[data-test="@web/account/FulfillmentType"]',
-    '[data-test="fulfillment-type"]',
-    '[data-test="fulfillmentType"]',
-    '[data-testid="fulfillment-type"]',
-    '[data-testid="fulfillmentType"]',
-    'span[class*="fulfillment"]',
-    'span[class*="Fulfillment"]',
-])
+FULFILLMENT_TYPE_SELECTOR = ", ".join(
+    [
+        # 2025-2026: fulfillment status is inside a heading span
+        "span.h-text-grayDarkest",
+        "h2 span.h-text-grayDarkest",
+        # Legacy data-test selectors
+        '[data-test="@web/account/FulfillmentType"]',
+        '[data-test="fulfillment-type"]',
+        '[data-test="fulfillmentType"]',
+        '[data-testid="fulfillment-type"]',
+        '[data-testid="fulfillmentType"]',
+        'span[class*="fulfillment"]',
+        'span[class*="Fulfillment"]',
+    ]
+)
 
-PAYMENT_METHOD_SELECTOR = ", ".join([
-    '[data-test="@web/account/PaymentMethod"]',
-    '[data-test="payment-method"]',
-    '[data-test="paymentMethod"]',
-    '[data-testid="payment-method"]',
-    '[data-testid="paymentMethod"]',
-    'span[class*="payment"]',
-    'span[class*="Payment"]',
-])
+PAYMENT_METHOD_SELECTOR = ", ".join(
+    [
+        '[data-test="@web/account/PaymentMethod"]',
+        '[data-test="payment-method"]',
+        '[data-test="paymentMethod"]',
+        '[data-testid="payment-method"]',
+        '[data-testid="paymentMethod"]',
+        'span[class*="payment"]',
+        'span[class*="Payment"]',
+    ]
+)
 
 # Item-level selectors.
 #
@@ -223,80 +238,88 @@ PAYMENT_METHOD_SELECTOR = ", ".join([
 # the "View purchase" link to the order detail page.  For the list view,
 # we extract item *names* from image alt text.
 
-ORDER_ITEM_IMAGE_SELECTOR = ", ".join([
-    # 2025-2026: each item thumbnail is in an imageBox div.
-    # NOTE: Do NOT include ``span[class*="itemPictureContainer"]`` here --
-    # it is a *child* of the imageBox div, so including it would return two
-    # elements per item and cause duplicates.
-    'div[class*="imageBox"]',
-    'div[class*="ImageBox"]',
-    # Legacy structured item cards (may return on detail pages)
-    '[data-test="@web/account/OrderItemCard"]',
-    '[data-test="@web/account/OrderItem"]',
-    '[data-test="order-item-card"]',
-    '[data-test="orderItemCard"]',
-    '[data-testid="order-item-card"]',
-    '[data-testid="orderItemCard"]',
-    '[data-test="order-item"]',
-    '[data-testid="order-item"]',
-    'div[class*="OrderItem"]',
-    'div[class*="orderItem"]',
-])
+ORDER_ITEM_IMAGE_SELECTOR = ", ".join(
+    [
+        # 2025-2026: each item thumbnail is in an imageBox div.
+        # NOTE: Do NOT include ``span[class*="itemPictureContainer"]`` here --
+        # it is a *child* of the imageBox div, so including it would return two
+        # elements per item and cause duplicates.
+        'div[class*="imageBox"]',
+        'div[class*="ImageBox"]',
+        # Legacy structured item cards (may return on detail pages)
+        '[data-test="@web/account/OrderItemCard"]',
+        '[data-test="@web/account/OrderItem"]',
+        '[data-test="order-item-card"]',
+        '[data-test="orderItemCard"]',
+        '[data-testid="order-item-card"]',
+        '[data-testid="orderItemCard"]',
+        '[data-test="order-item"]',
+        '[data-testid="order-item"]',
+        'div[class*="OrderItem"]',
+        'div[class*="orderItem"]',
+    ]
+)
 
 # Keep legacy structured-item selectors for detail pages or future changes.
 ORDER_ITEM_CARD_SELECTOR = ORDER_ITEM_IMAGE_SELECTOR
 
-ITEM_NAME_SELECTOR = ", ".join([
-    # 2025-2026: product name is ONLY in img alt attribute on list view.
-    # The img element inside the image box.
-    'img[alt]',
-    # Legacy data-test selectors (may appear on detail pages)
-    '[data-test="@web/account/OrderItemName"]',
-    '[data-test="order-item-name"]',
-    '[data-test="orderItemName"]',
-    '[data-test="item-title"]',
-    '[data-test="itemTitle"]',
-    '[data-test="product-title"]',
-    '[data-testid="order-item-name"]',
-    '[data-testid="orderItemName"]',
-    '[data-testid="item-title"]',
-    '[data-testid="product-title"]',
-    'a[data-test="product-title"]',
-    'span[class*="itemName"]',
-    'span[class*="ItemName"]',
-])
+ITEM_NAME_SELECTOR = ", ".join(
+    [
+        # 2025-2026: product name is ONLY in img alt attribute on list view.
+        # The img element inside the image box.
+        "img[alt]",
+        # Legacy data-test selectors (may appear on detail pages)
+        '[data-test="@web/account/OrderItemName"]',
+        '[data-test="order-item-name"]',
+        '[data-test="orderItemName"]',
+        '[data-test="item-title"]',
+        '[data-test="itemTitle"]',
+        '[data-test="product-title"]',
+        '[data-testid="order-item-name"]',
+        '[data-testid="orderItemName"]',
+        '[data-testid="item-title"]',
+        '[data-testid="product-title"]',
+        'a[data-test="product-title"]',
+        'span[class*="itemName"]',
+        'span[class*="ItemName"]',
+    ]
+)
 
-ITEM_PRICE_SELECTOR = ", ".join([
-    '[data-test="@web/account/OrderItemPrice"]',
-    '[data-test="order-item-price"]',
-    '[data-test="orderItemPrice"]',
-    '[data-test="item-price"]',
-    '[data-test="itemPrice"]',
-    '[data-test="current-price"]',
-    '[data-testid="order-item-price"]',
-    '[data-testid="orderItemPrice"]',
-    '[data-testid="item-price"]',
-    '[data-testid="current-price"]',
-    'span[class*="itemPrice"]',
-    'span[class*="ItemPrice"]',
-    'span[data-test="current-price"] span',
-])
+ITEM_PRICE_SELECTOR = ", ".join(
+    [
+        '[data-test="@web/account/OrderItemPrice"]',
+        '[data-test="order-item-price"]',
+        '[data-test="orderItemPrice"]',
+        '[data-test="item-price"]',
+        '[data-test="itemPrice"]',
+        '[data-test="current-price"]',
+        '[data-testid="order-item-price"]',
+        '[data-testid="orderItemPrice"]',
+        '[data-testid="item-price"]',
+        '[data-testid="current-price"]',
+        'span[class*="itemPrice"]',
+        'span[class*="ItemPrice"]',
+        'span[data-test="current-price"] span',
+    ]
+)
 
-ITEM_QTY_SELECTOR = ", ".join([
-    '[data-test="@web/account/OrderItemQty"]',
-    '[data-test="order-item-qty"]',
-    '[data-test="orderItemQty"]',
-    '[data-test="item-qty"]',
-    '[data-test="itemQty"]',
-    '[data-testid="order-item-qty"]',
-    '[data-testid="orderItemQty"]',
-    '[data-testid="item-qty"]',
-    '[data-testid="itemQty"]',
-    'span[class*="itemQty"]',
-    'span[class*="ItemQty"]',
-    'span[class*="quantity"]',
-    'span[class*="Quantity"]',
-])
+ITEM_QTY_SELECTOR = ", ".join(
+    [
+        '[data-test="@web/account/OrderItemQty"]',
+        '[data-test="order-item-qty"]',
+        '[data-test="orderItemQty"]',
+        '[data-test="item-qty"]',
+        '[data-test="itemQty"]',
+        '[data-testid="order-item-qty"]',
+        '[data-testid="orderItemQty"]',
+        '[data-testid="item-qty"]',
+        '[data-testid="itemQty"]',
+        'span[class*="itemQty"]',
+        'span[class*="ItemQty"]',
+        'span[class*="quantity"]',
+        'span[class*="Quantity"]',
+    ]
+)
 
 # ---------------------------------------------------------------------------
 # Order detail page selectors.
@@ -309,129 +332,141 @@ ITEM_QTY_SELECTOR = ", ".join([
 
 # Selector for the "View purchase" / "View order details" link on an order card.
 # This link navigates from the list view to the order detail page.
-ORDER_DETAIL_LINK_SELECTOR = ", ".join([
-    'a[href*="/orders/"]',
-    # Restrict data-test selectors to <a> elements.  Target 2025-2026 wraps
-    # in-store order cards in a <div data-test="store-order-details-link">
-    # that contains the actual <a> child.  Without the ``a`` prefix,
-    # query_selector returns the DIV (which has no href/aria-label) because
-    # it appears first in DOM order.
-    'a[data-test="order-details-link"]',
-    'a[data-test="store-order-details-link"]',
-    'a[aria-label*="View purchase"]',
-    'a[aria-label*="View order"]',
-])
+ORDER_DETAIL_LINK_SELECTOR = ", ".join(
+    [
+        'a[href*="/orders/"]',
+        # Restrict data-test selectors to <a> elements.  Target 2025-2026 wraps
+        # in-store order cards in a <div data-test="store-order-details-link">
+        # that contains the actual <a> child.  Without the ``a`` prefix,
+        # query_selector returns the DIV (which has no href/aria-label) because
+        # it appears first in DOM order.
+        'a[data-test="order-details-link"]',
+        'a[data-test="store-order-details-link"]',
+        'a[aria-label*="View purchase"]',
+        'a[aria-label*="View order"]',
+    ]
+)
 
 # Selector for the detail page content wrapper (used to detect page load).
-DETAIL_PAGE_READY_SELECTOR = ", ".join([
-    # 2025-2026: detail page layout
-    'div[class*="orderDetailPage"]',
-    'div[class*="OrderDetailPage"]',
-    'div[class*="orderDetail"]',
-    'div[class*="OrderDetail"]',
-    # Order summary section (always present on detail pages)
-    '[data-test="order-summary"]',
-    '[data-test="orderSummary"]',
-    '[data-testid="order-summary"]',
-    '[data-testid="orderSummary"]',
-    'div[class*="orderSummary"]',
-    'div[class*="OrderSummary"]',
-    # Shipment groups contain the item details
-    'div[class*="shipmentGroup"]',
-    'div[class*="ShipmentGroup"]',
-    'div[class*="fulfillmentGroup"]',
-    'div[class*="FulfillmentGroup"]',
-    # Item cards on the detail page
-    'div[class*="itemDetail"]',
-    'div[class*="ItemDetail"]',
-    'div[class*="productDetail"]',
-    'div[class*="ProductDetail"]',
-    # Legacy selectors
-    '[data-test="@web/account/OrderDetailPage"]',
-    '[data-test="order-detail-page"]',
-    '[data-testid="order-detail-page"]',
-])
+DETAIL_PAGE_READY_SELECTOR = ", ".join(
+    [
+        # 2025-2026: detail page layout
+        'div[class*="orderDetailPage"]',
+        'div[class*="OrderDetailPage"]',
+        'div[class*="orderDetail"]',
+        'div[class*="OrderDetail"]',
+        # Order summary section (always present on detail pages)
+        '[data-test="order-summary"]',
+        '[data-test="orderSummary"]',
+        '[data-testid="order-summary"]',
+        '[data-testid="orderSummary"]',
+        'div[class*="orderSummary"]',
+        'div[class*="OrderSummary"]',
+        # Shipment groups contain the item details
+        'div[class*="shipmentGroup"]',
+        'div[class*="ShipmentGroup"]',
+        'div[class*="fulfillmentGroup"]',
+        'div[class*="FulfillmentGroup"]',
+        # Item cards on the detail page
+        'div[class*="itemDetail"]',
+        'div[class*="ItemDetail"]',
+        'div[class*="productDetail"]',
+        'div[class*="ProductDetail"]',
+        # Legacy selectors
+        '[data-test="@web/account/OrderDetailPage"]',
+        '[data-test="order-detail-page"]',
+        '[data-testid="order-detail-page"]',
+    ]
+)
 
 # Selector for individual item rows on the detail page.
 # These are structured differently from the list view thumbnails.
-DETAIL_ITEM_SELECTOR = ", ".join([
-    # 2025-2026: item rows in shipment groups
-    'div[class*="itemDetail"]',
-    'div[class*="ItemDetail"]',
-    'div[class*="productDetail"]',
-    'div[class*="ProductDetail"]',
-    'div[class*="itemRow"]',
-    'div[class*="ItemRow"]',
-    'div[class*="orderItem"]',
-    'div[class*="OrderItem"]',
-    # Legacy structured item cards
-    '[data-test="@web/account/OrderItemCard"]',
-    '[data-test="@web/account/OrderItem"]',
-    '[data-test="order-item-card"]',
-    '[data-test="orderItemCard"]',
-    '[data-testid="order-item-card"]',
-    '[data-testid="orderItemCard"]',
-    '[data-test="order-item"]',
-    '[data-testid="order-item"]',
-])
+DETAIL_ITEM_SELECTOR = ", ".join(
+    [
+        # 2025-2026: item rows in shipment groups
+        'div[class*="itemDetail"]',
+        'div[class*="ItemDetail"]',
+        'div[class*="productDetail"]',
+        'div[class*="ProductDetail"]',
+        'div[class*="itemRow"]',
+        'div[class*="ItemRow"]',
+        'div[class*="orderItem"]',
+        'div[class*="OrderItem"]',
+        # Legacy structured item cards
+        '[data-test="@web/account/OrderItemCard"]',
+        '[data-test="@web/account/OrderItem"]',
+        '[data-test="order-item-card"]',
+        '[data-test="orderItemCard"]',
+        '[data-testid="order-item-card"]',
+        '[data-testid="orderItemCard"]',
+        '[data-test="order-item"]',
+        '[data-testid="order-item"]',
+    ]
+)
 
 # Selector for the item name on the detail page.
-DETAIL_ITEM_NAME_SELECTOR = ", ".join([
-    # Detail page typically has structured text elements, not just img alt
-    'a[data-test="product-title"]',
-    '[data-test="product-title"]',
-    '[data-test="item-title"]',
-    '[data-test="itemTitle"]',
-    '[data-testid="product-title"]',
-    '[data-testid="item-title"]',
-    'a[class*="itemTitle"]',
-    'a[class*="ItemTitle"]',
-    'a[class*="productTitle"]',
-    'a[class*="ProductTitle"]',
-    'span[class*="itemName"]',
-    'span[class*="ItemName"]',
-    'div[class*="itemName"]',
-    'div[class*="ItemName"]',
-    'h3 a',
-    'h4 a',
-    # Fallback to img alt (detail page may also use images)
-    'img[alt]',
-])
+DETAIL_ITEM_NAME_SELECTOR = ", ".join(
+    [
+        # Detail page typically has structured text elements, not just img alt
+        'a[data-test="product-title"]',
+        '[data-test="product-title"]',
+        '[data-test="item-title"]',
+        '[data-test="itemTitle"]',
+        '[data-testid="product-title"]',
+        '[data-testid="item-title"]',
+        'a[class*="itemTitle"]',
+        'a[class*="ItemTitle"]',
+        'a[class*="productTitle"]',
+        'a[class*="ProductTitle"]',
+        'span[class*="itemName"]',
+        'span[class*="ItemName"]',
+        'div[class*="itemName"]',
+        'div[class*="ItemName"]',
+        "h3 a",
+        "h4 a",
+        # Fallback to img alt (detail page may also use images)
+        "img[alt]",
+    ]
+)
 
 # Selector for item price on the detail page.
-DETAIL_ITEM_PRICE_SELECTOR = ", ".join([
-    '[data-test="order-item-price"]',
-    '[data-test="orderItemPrice"]',
-    '[data-test="item-price"]',
-    '[data-test="itemPrice"]',
-    '[data-test="current-price"]',
-    '[data-testid="order-item-price"]',
-    '[data-testid="orderItemPrice"]',
-    '[data-testid="item-price"]',
-    '[data-testid="current-price"]',
-    'span[class*="itemPrice"]',
-    'span[class*="ItemPrice"]',
-    'span[class*="price"]',
-    'span[data-test="current-price"] span',
-])
+DETAIL_ITEM_PRICE_SELECTOR = ", ".join(
+    [
+        '[data-test="order-item-price"]',
+        '[data-test="orderItemPrice"]',
+        '[data-test="item-price"]',
+        '[data-test="itemPrice"]',
+        '[data-test="current-price"]',
+        '[data-testid="order-item-price"]',
+        '[data-testid="orderItemPrice"]',
+        '[data-testid="item-price"]',
+        '[data-testid="current-price"]',
+        'span[class*="itemPrice"]',
+        'span[class*="ItemPrice"]',
+        'span[class*="price"]',
+        'span[data-test="current-price"] span',
+    ]
+)
 
 # Selector for item quantity on the detail page.
-DETAIL_ITEM_QTY_SELECTOR = ", ".join([
-    '[data-test="order-item-qty"]',
-    '[data-test="orderItemQty"]',
-    '[data-test="item-qty"]',
-    '[data-test="itemQty"]',
-    '[data-testid="order-item-qty"]',
-    '[data-testid="orderItemQty"]',
-    '[data-testid="item-qty"]',
-    '[data-testid="itemQty"]',
-    'span[class*="itemQty"]',
-    'span[class*="ItemQty"]',
-    'span[class*="quantity"]',
-    'span[class*="Quantity"]',
-    'div[class*="quantity"]',
-    'div[class*="Quantity"]',
-])
+DETAIL_ITEM_QTY_SELECTOR = ", ".join(
+    [
+        '[data-test="order-item-qty"]',
+        '[data-test="orderItemQty"]',
+        '[data-test="item-qty"]',
+        '[data-test="itemQty"]',
+        '[data-testid="order-item-qty"]',
+        '[data-testid="orderItemQty"]',
+        '[data-testid="item-qty"]',
+        '[data-testid="itemQty"]',
+        'span[class*="itemQty"]',
+        'span[class*="ItemQty"]',
+        'span[class*="quantity"]',
+        'span[class*="Quantity"]',
+        'div[class*="quantity"]',
+        'div[class*="Quantity"]',
+    ]
+)
 
 # Delay between navigating to order detail pages (seconds).
 # Prevents rate-limiting by Target's servers.
@@ -439,76 +474,88 @@ DETAIL_PAGE_NAV_DELAY = 1.5
 
 # Tab selectors for Online / In-store order history tabs.
 # Target's 2025-2026 tabs use ``data-test`` attributes AND ``id`` attributes.
-TAB_ONLINE_SELECTOR = ", ".join([
-    '[data-test="tabOnline"]',
-    '#tab-Online',
-    'button[role="tab"][aria-controls*="Online"]',
-])
+TAB_ONLINE_SELECTOR = ", ".join(
+    [
+        '[data-test="tabOnline"]',
+        "#tab-Online",
+        'button[role="tab"][aria-controls*="Online"]',
+    ]
+)
 
-TAB_INSTORE_SELECTOR = ", ".join([
-    '[data-test="tabInstore"]',
-    '#tab-Instore',
-    'button[role="tab"][aria-controls*="Instore"]',
-    'button[role="tab"][aria-controls*="In-store"]',
-])
+TAB_INSTORE_SELECTOR = ", ".join(
+    [
+        '[data-test="tabInstore"]',
+        "#tab-Instore",
+        'button[role="tab"][aria-controls*="Instore"]',
+        'button[role="tab"][aria-controls*="In-store"]',
+    ]
+)
 
 # Tab content panel selectors (used to confirm tab content has loaded).
-TAB_CONTENT_ONLINE_SELECTOR = ", ".join([
-    '[data-test="tab-tabContent-tab-Online"]',
-    '#tabContent-tab-Online',
-])
+TAB_CONTENT_ONLINE_SELECTOR = ", ".join(
+    [
+        '[data-test="tab-tabContent-tab-Online"]',
+        "#tabContent-tab-Online",
+    ]
+)
 
-TAB_CONTENT_INSTORE_SELECTOR = ", ".join([
-    '[data-test="tab-tabContent-tab-Instore"]',
-    '#tabContent-tab-Instore',
-])
+TAB_CONTENT_INSTORE_SELECTOR = ", ".join(
+    [
+        '[data-test="tab-tabContent-tab-Instore"]',
+        "#tabContent-tab-Instore",
+    ]
+)
 
 # "Load more" / "Show more" / pagination button selectors.
 # Target may use a button to reveal additional orders instead of (or in
 # addition to) infinite scroll.
-LOAD_MORE_SELECTOR = ", ".join([
-    'button[data-test="load-more"]',
-    'button[data-test="loadMore"]',
-    'button[data-test="show-more"]',
-    'button[data-test="showMore"]',
-    'button[data-test="@web/account/LoadMoreOrders"]',
-    'button[data-test="@web/orders/LoadMore"]',
-    'button[data-testid="load-more"]',
-    'button[data-testid="loadMore"]',
-    'button[data-testid="show-more"]',
-    'button[data-testid="showMore"]',
-    # Text-based fallbacks (Playwright comma-separated selectors)
-    'button:has-text("Load more")',
-    'button:has-text("Show more")',
-    'button:has-text("View more orders")',
-    'button:has-text("See more orders")',
-    'a:has-text("Load more")',
-    'a:has-text("Show more")',
-    'a:has-text("View more orders")',
-    'a:has-text("See more orders")',
-    # CSS-class-based fallbacks
-    'button[class*="loadMore"]',
-    'button[class*="LoadMore"]',
-    'button[class*="showMore"]',
-    'button[class*="ShowMore"]',
-    'a[class*="loadMore"]',
-    'a[class*="LoadMore"]',
-])
+LOAD_MORE_SELECTOR = ", ".join(
+    [
+        'button[data-test="load-more"]',
+        'button[data-test="loadMore"]',
+        'button[data-test="show-more"]',
+        'button[data-test="showMore"]',
+        'button[data-test="@web/account/LoadMoreOrders"]',
+        'button[data-test="@web/orders/LoadMore"]',
+        'button[data-testid="load-more"]',
+        'button[data-testid="loadMore"]',
+        'button[data-testid="show-more"]',
+        'button[data-testid="showMore"]',
+        # Text-based fallbacks (Playwright comma-separated selectors)
+        'button:has-text("Load more")',
+        'button:has-text("Show more")',
+        'button:has-text("View more orders")',
+        'button:has-text("See more orders")',
+        'a:has-text("Load more")',
+        'a:has-text("Show more")',
+        'a:has-text("View more orders")',
+        'a:has-text("See more orders")',
+        # CSS-class-based fallbacks
+        'button[class*="loadMore"]',
+        'button[class*="LoadMore"]',
+        'button[class*="showMore"]',
+        'button[class*="ShowMore"]',
+        'a[class*="loadMore"]',
+        'a[class*="LoadMore"]',
+    ]
+)
 
 # Pagination link selectors (traditional next-page navigation).
-PAGINATION_NEXT_SELECTOR = ", ".join([
-    'a[data-test="next-page"]',
-    'a[data-test="nextPage"]',
-    'a[data-testid="next-page"]',
-    'button[data-test="next-page"]',
-    'button[data-test="nextPage"]',
-    'button[aria-label="Next page"]',
-    'a[aria-label="Next page"]',
-    'a[aria-label="Next"]',
-    'li.a-last a',  # Amazon-style fallback
-    '[class*="pagination"] a:last-child',
-    'nav[aria-label*="pagination"] a:last-child',
-])
+PAGINATION_NEXT_SELECTOR = ", ".join(
+    [
+        'a[data-test="next-page"]',
+        'a[data-test="nextPage"]',
+        'a[data-testid="next-page"]',
+        'button[data-test="next-page"]',
+        'button[data-test="nextPage"]',
+        'button[aria-label="Next page"]',
+        'a[aria-label="Next page"]',
+        'a[aria-label="Next"]',
+        "li.a-last a",  # Amazon-style fallback
+        '[class*="pagination"] a:last-child',
+        'nav[aria-label*="pagination"] a:last-child',
+    ]
+)
 
 # Maximum number of scroll/load-more attempts before giving up.
 # Each attempt scrolls to the bottom and waits for new content.
@@ -627,11 +674,13 @@ def match_orders_to_transactions(
         if isinstance(txn_date, str):
             txn_date = date.fromisoformat(txn_date)
         txn_amount = Decimal(str(txn["amount"]))
-        normalized_txns.append({
-            **txn,
-            "_date": txn_date,
-            "_amount": txn_amount,
-        })
+        normalized_txns.append(
+            {
+                **txn,
+                "_date": txn_date,
+                "_amount": txn_amount,
+            }
+        )
 
     # Sort orders by date for deterministic matching
     sorted_orders = sorted(matchable_orders, key=lambda o: o.order_date)
@@ -710,22 +759,28 @@ def write_enrichment_cache(
     items = []
     for item in order.items:
         item_total = item.price * item.quantity
-        items.append({
-            "merchant": "Target",
-            "description": f"{item.name} (qty {item.quantity})" if item.quantity > 1 else item.name,
-            "amount": str(-item_total),
-        })
+        items.append(
+            {
+                "merchant": "Target",
+                "description": f"{item.name} (qty {item.quantity})"
+                if item.quantity > 1
+                else item.name,
+                "amount": str(-item_total),
+            }
+        )
 
     # If items don't sum to order total, add an adjustment line for
     # tax/fees/discounts
     items_sum = sum(item.price * item.quantity for item in order.items)
     remainder = order.order_total - items_sum
     if abs(remainder) > Decimal("0.00"):
-        items.append({
-            "merchant": "Target",
-            "description": "Sales tax and adjustments",
-            "amount": str(-remainder),
-        })
+        items.append(
+            {
+                "merchant": "Target",
+                "description": "Sales tax and adjustments",
+                "amount": str(-remainder),
+            }
+        )
 
     data = {
         "source": "target",
@@ -801,18 +856,16 @@ def scrape_target_orders(
     """
     try:
         from playwright.sync_api import sync_playwright
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "playwright is required for Target enrichment. "
             "Install it with: pip install playwright && playwright install chromium"
-        )
+        ) from exc
 
     if auth_dir is None:
         auth_dir = _ensure_auth_dir()
     else:
         auth_dir.mkdir(parents=True, exist_ok=True)
-
-    state_file = auth_dir / "state.json"
 
     year, mon = month.split("-")
     year_int = int(year)
@@ -862,14 +915,19 @@ def scrape_target_orders(
                 url = page.url.lower()
                 return any(
                     kw in url
-                    for kw in ["login", "signin", "sign-in", "co-authenticate",
-                               "account/sign", "auth"]
+                    for kw in [
+                        "login",
+                        "signin",
+                        "sign-in",
+                        "co-authenticate",
+                        "account/sign",
+                        "auth",
+                    ]
                 )
 
             def _wait_for_user_login() -> None:
                 logger.info(
-                    "Login required. Please log in via the browser window. "
-                    "Handle 2FA if prompted."
+                    "Login required. Please log in via the browser window. Handle 2FA if prompted."
                 )
                 login_timeout = 300  # seconds
                 start = time.time()
@@ -885,15 +943,11 @@ def scrape_target_orders(
                         break
                     time.sleep(2)
                 else:
-                    raise RuntimeError(
-                        "Login timed out after 5 minutes. Please try again."
-                    )
+                    raise RuntimeError("Login timed out after 5 minutes. Please try again.")
                 logger.info("Login successful — session persisted via browser profile.")
                 # Let the orders page render after redirect
-                try:
+                with contextlib.suppress(Exception):
                     page.wait_for_load_state("networkidle", timeout=15000)
-                except Exception:
-                    pass
 
             # Check if we need to log in (retry up to 2 times in case
             # the redirect to login happens after initial page load)
@@ -951,7 +1005,8 @@ def scrape_target_orders(
                 # the tab panel content is stale or missing.
                 if tab_idx > 0:
                     logger.debug(
-                        "Reloading order history page before %r tab.", tab_name,
+                        "Reloading order history page before %r tab.",
+                        tab_name,
                     )
                     try:
                         page.goto(
@@ -964,12 +1019,18 @@ def scrape_target_orders(
                     except Exception as exc:
                         logger.warning(
                             "Failed to reload orders page before %r tab: %s",
-                            tab_name, exc,
+                            tab_name,
+                            exc,
                         )
 
                 tab_orders = _scrape_tab(
-                    page, tab_name, tab_selector,
-                    month_start, month_end, seen_order_ids, auth_dir,
+                    page,
+                    tab_name,
+                    tab_selector,
+                    month_start,
+                    month_end,
+                    seen_order_ids,
+                    auth_dir,
                 )
                 if tab_orders is not None:
                     total_cards_found += tab_orders[1]
@@ -979,7 +1040,11 @@ def scrape_target_orders(
             # (the page may not have tabs at all for some accounts).
             if total_cards_found == 0 and not orders:
                 tab_result = _scrape_current_page_orders(
-                    page, month_start, month_end, seen_order_ids, auth_dir,
+                    page,
+                    month_start,
+                    month_end,
+                    seen_order_ids,
+                    auth_dir,
                 )
                 total_cards_found = tab_result[1]
                 orders.extend(tab_result[0])
@@ -1046,6 +1111,29 @@ def _wait_for_captcha_clear(page, timeout_seconds: int = 300) -> bool:
     return False
 
 
+def _requery_after_captcha(page, selector: str, timeout_ms: int = 15000):
+    """Return a fresh handle for *selector* once the page has settled.
+
+    A solved PerimeterX challenge triggers a navigation, so any element
+    handle obtained before the challenge is stale.  Waits for the reload to
+    reach ``domcontentloaded`` and for *selector* to be attached again.
+
+    Args:
+        page: Playwright page object.
+        selector: CSS selector to resolve.
+        timeout_ms: How long to wait for the element to reappear.
+
+    Returns:
+        An element handle, or ``None`` if it did not reappear in time.
+    """
+    with contextlib.suppress(Exception):
+        page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+    try:
+        return page.wait_for_selector(selector, state="attached", timeout=timeout_ms)
+    except Exception:
+        return None
+
+
 def _scrape_tab(
     page,
     tab_name: str,
@@ -1079,8 +1167,17 @@ def _scrape_tab(
     # human time to solve it (override with TARGET_CAPTCHA_TIMEOUT seconds),
     # then fall back to a JS click below if it is still present.
     import os as _os
+
     _captcha_timeout = int(_os.getenv("TARGET_CAPTCHA_TIMEOUT", "300"))
     _wait_for_captcha_clear(page, timeout_seconds=_captcha_timeout)
+
+    # Solving the captcha reloads the page, which invalidates the handle
+    # fetched above ("Execution context was destroyed" on the next call --
+    # seen 2026-11-03).  Re-resolve the tab button against the live page.
+    tab_button = _requery_after_captcha(page, tab_selector)
+    if not tab_button:
+        logger.debug("Tab %r gone after captcha (selector: %s)", tab_name, tab_selector)
+        return None
 
     # Snapshot order card count and first-card text *before* clicking the
     # tab so we can detect when the SPA has actually swapped tab content.
@@ -1109,21 +1206,22 @@ def _scrape_tab(
             # bypasses hit-testing and still triggers React's handler.
             logger.warning(
                 "Normal click on %r tab failed (%s); retrying via JS click",
-                tab_name, exc,
+                tab_name,
+                exc,
             )
             page.eval_on_selector(tab_selector, "el => el.click()")
 
     # Wait for the tab content to load.  Target's SPA replaces the panel
     # content when the tab is activated; give it time to render.
-    try:
+    # networkidle may not fire if nothing loads (empty tab).
+    with contextlib.suppress(Exception):
         page.wait_for_load_state("networkidle", timeout=15000)
-    except Exception:
-        pass  # networkidle may not fire if nothing loads (empty tab)
 
     # Wait for the tab content panel to appear.  Target's 2025-2026 tabs
     # use aria-controls pointing to ``tabContent-tab-Online`` / ``tabContent-tab-Instore``.
     tab_content_selector = (
-        TAB_CONTENT_INSTORE_SELECTOR if "In-store" in tab_name or "Instore" in tab_name
+        TAB_CONTENT_INSTORE_SELECTOR
+        if "In-store" in tab_name or "Instore" in tab_name
         else TAB_CONTENT_ONLINE_SELECTOR
     )
     try:
@@ -1163,15 +1261,24 @@ def _scrape_tab(
     # tabs with similar card counts -- the first card's text differs).
     if not is_already_selected:
         _wait_for_tab_content_change(
-            page, pre_click_card_count, pre_click_first_text, tab_name,
+            page,
+            pre_click_card_count,
+            pre_click_first_text,
+            tab_name,
         )
 
     result = _scrape_current_page_orders(
-        page, month_start, month_end, seen_order_ids, auth_dir,
+        page,
+        month_start,
+        month_end,
+        seen_order_ids,
+        auth_dir,
     )
     logger.info(
         "Tab %r: found %d order cards, %d matched target month.",
-        tab_name, result[1], len(result[0]),
+        tab_name,
+        result[1],
+        len(result[0]),
     )
     return result
 
@@ -1215,7 +1322,9 @@ def _wait_for_tab_content_change(
         if current_count != pre_click_card_count:
             logger.debug(
                 "Tab %r: card count changed %d -> %d after tab switch.",
-                tab_name, pre_click_card_count, current_count,
+                tab_name,
+                pre_click_card_count,
+                current_count,
             )
             # Give an extra moment for remaining cards to render.
             time.sleep(1)
@@ -1241,7 +1350,9 @@ def _wait_for_tab_content_change(
     logger.debug(
         "Tab %r: card content did not visibly change within %.1f s "
         "after tab switch (pre-click count: %d). Proceeding anyway.",
-        tab_name, timeout_seconds, pre_click_card_count,
+        tab_name,
+        timeout_seconds,
+        pre_click_card_count,
     )
 
 
@@ -1381,8 +1492,7 @@ def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
     scroll_container = _find_scrollable_container(page)
 
     logger.debug(
-        "Starting scroll/load-more loop. Initial order card count: %d, "
-        "scroll container: %s",
+        "Starting scroll/load-more loop. Initial order card count: %d, scroll container: %s",
         previous_count,
         scroll_container or "window (body)",
     )
@@ -1396,16 +1506,15 @@ def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
             load_more_btn = page.query_selector(LOAD_MORE_SELECTOR)
             if load_more_btn and load_more_btn.is_visible():
                 logger.debug(
-                    "Scroll attempt %d: clicking 'Load more' button", attempt,
+                    "Scroll attempt %d: clicking 'Load more' button",
+                    attempt,
                 )
                 load_more_btn.scroll_into_view_if_needed()
                 load_more_btn.click()
                 load_more_clicked = True
                 # Wait for network activity triggered by the click.
-                try:
+                with contextlib.suppress(Exception):
                     page.wait_for_load_state("networkidle", timeout=10000)
-                except Exception:
-                    pass
                 # Extra settle time for React to re-render the new cards.
                 time.sleep(1)
         except Exception as exc:
@@ -1422,17 +1531,14 @@ def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
                     )
                     next_link.scroll_into_view_if_needed()
                     next_link.click()
-                    try:
+                    with contextlib.suppress(Exception):
                         page.wait_for_load_state("networkidle", timeout=10000)
-                    except Exception:
-                        pass
                     # After pagination, wait for new cards to render.
-                    try:
+                    with contextlib.suppress(Exception):
                         page.wait_for_selector(
-                            ORDER_CARD_SELECTOR, timeout=10000,
+                            ORDER_CARD_SELECTOR,
+                            timeout=10000,
                         )
-                    except Exception:
-                        pass
             except Exception as exc:
                 logger.debug("Pagination link interaction failed: %s", exc)
 
@@ -1451,7 +1557,9 @@ def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
         current_count = len(page.query_selector_all(ORDER_CARD_SELECTOR))
         logger.debug(
             "Scroll attempt %d: card count %d -> %d",
-            attempt, previous_count, current_count,
+            attempt,
+            previous_count,
+            current_count,
         )
 
         if current_count > previous_count:
@@ -1464,7 +1572,8 @@ def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
                 logger.debug(
                     "No new cards after %d consecutive attempts; "
                     "stopping scroll loop. Final count: %d",
-                    SCROLL_STABLE_THRESHOLD, current_count,
+                    SCROLL_STABLE_THRESHOLD,
+                    current_count,
                 )
                 break
 
@@ -1509,10 +1618,9 @@ def _scrape_current_page_orders(
     # Give the SPA a moment to render order cards.  On Target's 2025-2026
     # page the order cards are inside a ``styledPageLayout`` wrapper that
     # appears after the "Buy Again" recommendations section loads.
-    try:
+    # No order cards -- could be an empty tab or a loading delay.
+    with contextlib.suppress(Exception):
         page.wait_for_selector(ORDER_CARD_SELECTOR, timeout=10000)
-    except Exception:
-        pass  # No order cards -- could be empty tab or loading delay
 
     # Scroll / click "Load more" to reveal all order cards before scraping.
     _scroll_and_load_all_orders(page, auth_dir)
@@ -1532,7 +1640,8 @@ def _scrape_current_page_orders(
             if order is not None:
                 if order.order_id in seen_order_ids:
                     logger.debug(
-                        "Skipping duplicate order %s", order.order_id,
+                        "Skipping duplicate order %s",
+                        order.order_id,
                     )
                     continue
                 seen_order_ids.add(order.order_id)
@@ -1554,7 +1663,9 @@ def _scrape_current_page_orders(
     if date_filtered:
         logger.debug(
             "Skipped %d order cards outside target month (%s to %s).",
-            date_filtered, month_start, month_end,
+            date_filtered,
+            month_start,
+            month_end,
         )
 
     # Only dump debug HTML when cards genuinely failed to parse (not just
@@ -1563,7 +1674,8 @@ def _scrape_current_page_orders(
         logger.warning(
             "Found %d order cards but %d failed to parse. "
             "Dumping page HTML for selector debugging.",
-            len(order_cards), parse_failures,
+            len(order_cards),
+            parse_failures,
         )
         _dump_debug_html(page, auth_dir)
 
@@ -1571,8 +1683,7 @@ def _scrape_current_page_orders(
     # The list view only shows item thumbnails (names from img alt) with no
     # prices.  The detail page has structured item cards with prices.
     orders_needing_prices = [
-        o for o in orders
-        if o.detail_url and any(item.price == Decimal("0") for item in o.items)
+        o for o in orders if o.detail_url and any(item.price == Decimal("0") for item in o.items)
     ]
 
     if orders_needing_prices:
@@ -1593,7 +1704,8 @@ def _scrape_current_page_orders(
             except Exception as exc:
                 logger.warning(
                     "Failed to navigate back to order list after order %s: %s",
-                    order.order_id, exc,
+                    order.order_id,
+                    exc,
                 )
                 # Try one more time with a fresh goto.
                 try:
@@ -1632,7 +1744,8 @@ def _scrape_detail_page_prices(
 
     logger.info(
         "Scraping detail page for order %s: %s",
-        order.order_id, order.detail_url,
+        order.order_id,
+        order.detail_url,
     )
 
     # Rate-limit: pause before navigating to avoid triggering Target's
@@ -1644,7 +1757,8 @@ def _scrape_detail_page_prices(
     except Exception as exc:
         logger.warning(
             "Failed to navigate to detail page for order %s: %s",
-            order.order_id, exc,
+            order.order_id,
+            exc,
         )
         return
 
@@ -1659,8 +1773,7 @@ def _scrape_detail_page_prices(
         # The detail page may use an unexpected layout.  Try waiting for
         # any price-like text to appear on the page as a fallback signal.
         logger.debug(
-            "Detail page ready selector not found for order %s; "
-            "trying text-based fallback.",
+            "Detail page ready selector not found for order %s; trying text-based fallback.",
             order.order_id,
         )
 
@@ -1692,9 +1805,9 @@ def _scrape_detail_page_prices(
         # Replace the order's list-view items (which have $0 prices) with
         # the detail-page items that include real prices.
         logger.info(
-            "Order %s: scraped %d item(s) with prices from detail page "
-            "(CSS selector strategy).",
-            order.order_id, len(detail_items),
+            "Order %s: scraped %d item(s) with prices from detail page (CSS selector strategy).",
+            order.order_id,
+            len(detail_items),
         )
         order.items = detail_items
         return
@@ -1708,7 +1821,8 @@ def _scrape_detail_page_prices(
     if js_items:
         logger.info(
             "Order %s: scraped %d item(s) via JS DOM walk from detail page.",
-            order.order_id, len(js_items),
+            order.order_id,
+            len(js_items),
         )
         order.items = js_items
         return
@@ -1720,7 +1834,8 @@ def _scrape_detail_page_prices(
     if text_items:
         logger.info(
             "Order %s: scraped %d item(s) via text parsing from detail page.",
-            order.order_id, len(text_items),
+            order.order_id,
+            len(text_items),
         )
         order.items = text_items
         return
@@ -1758,7 +1873,8 @@ def _extract_detail_page_items(
     if not item_elements:
         logger.debug(
             "No detail item elements found for order %s (selector: %s).",
-            order.order_id, DETAIL_ITEM_SELECTOR[:80],
+            order.order_id,
+            DETAIL_ITEM_SELECTOR[:80],
         )
         return items
 
@@ -1781,8 +1897,8 @@ def _extract_detail_page_items(
 
         if not name:
             logger.debug(
-                "Skipping item element with no extractable name "
-                "in order %s.", order.order_id,
+                "Skipping item element with no extractable name in order %s.",
+                order.order_id,
             )
             continue
 
@@ -1811,9 +1927,7 @@ def _extract_detail_page_items(
         if qty_el:
             qty_text = qty_el.inner_text().strip()
             try:
-                quantity = int(
-                    "".join(c for c in qty_text if c.isdigit()) or "1"
-                )
+                quantity = int("".join(c for c in qty_text if c.isdigit()) or "1")
             except ValueError:
                 quantity = 1
 
@@ -1826,12 +1940,15 @@ def _extract_detail_page_items(
         if quantity == 1:
             item_text = item_el.inner_text()
             qty_match = re.search(
-                r"(?:qty|quantity)\s*[:=]?\s*(\d+)", item_text, re.IGNORECASE,
+                r"(?:qty|quantity)\s*[:=]?\s*(\d+)",
+                item_text,
+                re.IGNORECASE,
             )
             if not qty_match:
                 # Try "x2", "x 2", "× 2" patterns (multiplication sign).
                 qty_match = re.search(
-                    r"(?:^|\s)[x\u00d7]\s*(\d+)(?:\s|$)", item_text,
+                    r"(?:^|\s)[x\u00d7]\s*(\d+)(?:\s|$)",
+                    item_text,
                 )
             if qty_match:
                 try:
@@ -1847,9 +1964,9 @@ def _extract_detail_page_items(
     # (the selectors matched wrong elements).
     if items and all(item.price == Decimal("0") for item in items):
         logger.debug(
-            "Order %s: all %d detail items have $0 price; "
-            "discarding (likely wrong selectors).",
-            order.order_id, len(items),
+            "Order %s: all %d detail items have $0 price; discarding (likely wrong selectors).",
+            order.order_id,
+            len(items),
         )
         return []
 
@@ -1982,7 +2099,9 @@ def _extract_detail_page_items_via_js(
         raw_items = page.evaluate(js_code)
     except Exception as exc:
         logger.debug(
-            "JS DOM walk failed for order %s: %s", order.order_id, exc,
+            "JS DOM walk failed for order %s: %s",
+            order.order_id,
+            exc,
         )
         return []
 
@@ -2019,7 +2138,9 @@ def _extract_detail_page_items_via_js(
             logger.debug(
                 "Order %s: JS-extracted items total $%s exceeds order total "
                 "$%s by >100%%; discarding as likely false positives.",
-                order.order_id, items_total, order.order_total,
+                order.order_id,
+                items_total,
+                order.order_total,
             )
             return []
 
@@ -2085,10 +2206,29 @@ def _extract_detail_page_items_from_text(
 
     # Lines that are clearly section headers / summary labels, not products.
     _HEADER_PREFIXES = (
-        "Order", "Shipping", "Tax", "Subtotal", "Total", "Items",
-        "Payment", "Delivery", "Shipped", "Picked up", "Estimated",
-        "Sign", "Log", "Cart", "Help", "Return", "Track", "Cancel",
-        "Back", "View all", "Contact", "Chat", "Email",
+        "Order",
+        "Shipping",
+        "Tax",
+        "Subtotal",
+        "Total",
+        "Items",
+        "Payment",
+        "Delivery",
+        "Shipped",
+        "Picked up",
+        "Estimated",
+        "Sign",
+        "Log",
+        "Cart",
+        "Help",
+        "Return",
+        "Track",
+        "Cancel",
+        "Back",
+        "View all",
+        "Contact",
+        "Chat",
+        "Email",
     )
 
     def _is_product_name_candidate(candidate: str) -> bool:
@@ -2099,9 +2239,7 @@ def _extract_detail_page_items_from_text(
             return False
         if not candidate[0].isalpha():
             return False
-        if candidate.startswith(_HEADER_PREFIXES):
-            return False
-        return True
+        return not candidate.startswith(_HEADER_PREFIXES)
 
     def _is_known_name(candidate: str) -> bool:
         """Return True if the candidate matches a known item from the list view."""
@@ -2157,9 +2295,13 @@ def _extract_detail_page_items_from_text(
 
             if name and price > Decimal("0"):
                 name, qty = _parse_quantity_from_name(name)
-                items.append(TargetLineItem(
-                    name=name, price=price, quantity=qty,
-                ))
+                items.append(
+                    TargetLineItem(
+                        name=name,
+                        price=price,
+                        quantity=qty,
+                    )
+                )
                 if name_idx >= 0:
                     used_name_indices.add(name_idx)
         i += 1
@@ -2174,7 +2316,9 @@ def _extract_detail_page_items_from_text(
             logger.debug(
                 "Order %s: text-parsed items total $%s exceeds order total "
                 "$%s by >100%%; discarding as likely false positives.",
-                order.order_id, items_total, order.order_total,
+                order.order_id,
+                items_total,
+                order.order_total,
             )
             return []
 
@@ -2333,9 +2477,7 @@ def _parse_order_card(page, card, month_start: date, month_end: date) -> TargetO
     if order_date is None:
         date_el = card.query_selector(ORDER_DATE_SELECTOR)
         if date_el:
-            date_text = (
-                date_el.get_attribute("datetime") or date_el.inner_text()
-            ).strip()
+            date_text = (date_el.get_attribute("datetime") or date_el.inner_text()).strip()
             order_date = _parse_target_date(date_text)
 
     if order_date is None:
@@ -2410,9 +2552,7 @@ def _parse_order_card(page, card, month_start: date, month_end: date) -> TargetO
     if not fulfillment_type:
         fulfillment_el = card.query_selector(FULFILLMENT_TYPE_SELECTOR)
         if fulfillment_el:
-            fulfillment_type = _extract_fulfillment_type(
-                fulfillment_el.inner_text()
-            )
+            fulfillment_type = _extract_fulfillment_type(fulfillment_el.inner_text())
 
     # --- Extract payment method ---
     payment_el = card.query_selector(PAYMENT_METHOD_SELECTOR)
@@ -2545,9 +2685,13 @@ def _scrape_order_items(page, card) -> list[TargetLineItem]:
             alt = (img_el.get_attribute("alt") or "").strip()
             if alt:
                 name, quantity = _parse_quantity_from_name(alt)
-                items.append(TargetLineItem(
-                    name=name, price=Decimal("0"), quantity=quantity,
-                ))
+                items.append(
+                    TargetLineItem(
+                        name=name,
+                        price=Decimal("0"),
+                        quantity=quantity,
+                    )
+                )
 
     return items
 
@@ -2574,7 +2718,7 @@ def _parse_quantity_from_name(name: str) -> tuple[str, int]:
     m = _QUANTITY_SUFFIX_RE.search(name)
     if m:
         qty = int(m.group(1))
-        cleaned = name[:m.start()].strip()
+        cleaned = name[: m.start()].strip()
         return cleaned, max(qty, 1)
     return name, 1
 
@@ -2620,7 +2764,7 @@ def _parse_target_date(text: str) -> date | None:
     # Remove leading labels like "Ordered: " or "Order placed "
     for prefix in ("ordered:", "order placed", "placed on", "ordered on"):
         if text.lower().startswith(prefix):
-            text = text[len(prefix):].strip()
+            text = text[len(prefix) :].strip()
 
     # Try ISO format first (unlikely from Target but handle gracefully)
     try:
@@ -2699,10 +2843,7 @@ def enrich_target(
         ``cache_files_written``, and ``skipped_gift_card``.
     """
     # Filter to Target-related transactions
-    target_txns = [
-        txn for txn in transactions
-        if "target" in txn.get("merchant", "").lower()
-    ]
+    target_txns = [txn for txn in transactions if "target" in txn.get("merchant", "").lower()]
 
     if not target_txns:
         logger.info("No Target transactions found for %s", month)

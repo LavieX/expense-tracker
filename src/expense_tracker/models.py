@@ -165,12 +165,15 @@ class LearnResult:
             already covers the merchant pattern.
         rules: The complete updated list of MerchantRule objects
             (including both user and learned rules).
+        invalid: One message per correction rejected because its
+            category/subcategory is not in the taxonomy.
     """
 
     added: int = 0
     updated: int = 0
     skipped: int = 0
     rules: list[MerchantRule] = field(default_factory=list)
+    invalid: list[str] = field(default_factory=list)
 
 
 @dataclass

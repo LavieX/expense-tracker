@@ -6,16 +6,8 @@ Reads TOML config files using stdlib ``tomllib`` and writes them using
 
 from __future__ import annotations
 
-import sys
+import tomllib
 from pathlib import Path
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    try:
-        import tomllib
-    except ModuleNotFoundError:
-        import tomli as tomllib  # type: ignore[no-redef]
 
 import tomli_w
 
@@ -28,7 +20,8 @@ from expense_tracker.models import (
 )
 
 # ---------------------------------------------------------------------------
-# Default file content -- matches architecture doc Section 7 exactly
+# Default file content.  _DEFAULT_CATEGORIES_TOML must stay identical to the
+# repo's categories.toml (enforced by tests/test_taxonomy.py).
 # ---------------------------------------------------------------------------
 
 _DEFAULT_CONFIG_TOML = """\
@@ -83,49 +76,72 @@ input_dir = "input/elevations"
 """
 
 _DEFAULT_CATEGORIES_TOML = """\
-# Category taxonomy -- the valid categories and subcategories
+# Category taxonomy -- the valid categories and subcategories.
+# The single source of truth: rules, corrections (expense learn / update), and
+# LLM output are all validated against this file.
 
 [Housing]
-subcategories = ["Mortgage"]
+subcategories = ["Mortgage", "Rent", "HOA", "Cleaning", "Remodel"]
 
 [Utilities]
-subcategories = ["Electric/Water/Internet", "Natural Gas", "Mobile Phone", "Television"]
+subcategories = [
+    "Electric/Water/Internet", "Natural Gas", "Mobile Phone", "Television", "Subscriptions",
+]
 
 ["Food & Dining"]
-subcategories = ["Groceries", "Restaurant", "Fast Food", "Coffee", "Alcohol", "Delivery"]
+subcategories = [
+    "Groceries", "Restaurants", "Fast Food", "Coffee", "Alcohol", "Delivery", "Cafeteria",
+]
 
 [Transportation]
-subcategories = ["Gas/Fuel", "Parking/Tolls", "Public Transit", "Rideshare", "Service & Maintenance", "Registration/DMV"]
+subcategories = [
+    "Gas/Fuel", "EV Charging", "Parking", "Tolls", "Public Transit", "Rideshare",
+    "Service & Maintenance", "Registration/DMV",
+]
 
 [Kids]
-subcategories = ["Clothing", "Supplies", "Activities", "Toys", "School", "Preschool", "Camps"]
+subcategories = [
+    "Clothing", "Supplies", "Activities", "Toys", "Games", "School", "Preschool", "Camps",
+    "Subscriptions", "Gifts", "Books",
+]
 
 ["Health & Fitness"]
-subcategories = ["Gym/Classes", "Skiing", "Biking", "Hockey", "Race/Event Fees", "Equipment & Maintenance"]
+subcategories = ["Gym/Classes", "Skiing", "Biking", "Hockey", "Race/Event Fees", "Equipment"]
 
 [Healthcare]
-subcategories = ["Doctor", "Dental", "Vision", "Pharmacy", "Therapy"]
+subcategories = [
+    "Doctor", "Dental", "Vision", "Pharmacy", "Therapy", "Physical Therapy", "Urgent Care",
+    "Medical", "Wellness", "Supplements",
+]
 
 [Entertainment]
-subcategories = ["Tickets/Events", "Games", "Movies", "Subscriptions"]
+subcategories = ["Concerts", "Shows", "Movies", "Games", "Subscriptions", "Events", "Travel"]
 
 [Shopping]
-subcategories = ["Clothing", "Electronics", "Home Goods", "Books", "Jewelry"]
+subcategories = [
+    "Clothing", "Electronics", "Home Goods", "Books", "Jewelry", "Sporting Goods",
+    "Office Supplies", "General", "Party Supplies",
+]
 
 ["Home & Garden"]
-subcategories = ["Maintenance & Repairs", "Furniture & Decor", "Appliances", "Garden & Lawn", "Tools & Hardware", "Home Services"]
+subcategories = [
+    "Maintenance & Repairs", "Furniture & Decor", "Appliances", "Garden & Lawn", "Tools & Hardware",
+    "Home Services", "Kitchen", "Household Supplies", "Hot Tub",
+]
 
 ["Personal Care"]
-subcategories = ["Haircut/Barber", "Beauty/Spa", "Cosmetics"]
+subcategories = ["Haircut/Barber", "Beauty/Spa", "Cosmetics", "Grooming", "Skincare"]
 
 [Pets]
 subcategories = ["Food", "Vet", "Daycare/Boarding", "Grooming", "Supplies"]
 
 ["Gifts & Charity"]
-subcategories = ["Gifts", "Donations"]
+subcategories = ["Gifts", "Donations", "Flowers"]
 
 [Travel]
-subcategories = ["Flight", "Hotel/Lodging", "Rental Car/Transport", "Vacation/Activities", "Baggage/Fees"]
+subcategories = [
+    "Flight", "Hotel/Lodging", "Rental Car/Transport", "Vacation/Activities", "Baggage/Fees",
+]
 
 [Education]
 subcategories = ["Tuition", "Books & Supplies", "Courses/Training"]
@@ -134,10 +150,18 @@ subcategories = ["Tuition", "Books & Supplies", "Courses/Training"]
 subcategories = []
 
 [Business]
-subcategories = []
+subcategories = [
+    "Software", "Advertising", "Photography", "Expenses", "Legal", "Website", "Reimbursable",
+]
+
+[Taxes]
+subcategories = ["Federal", "State"]
+
+[Income]
+subcategories = ["Reimbursement"]
 
 [Miscellaneous]
-subcategories = []
+subcategories = ["Transfers", "Fees", "Cash/ATM", "Moving", "Shipping"]
 """
 
 _DEFAULT_RULES_TOML = """\
@@ -221,8 +245,7 @@ def load_config(root: Path) -> AppConfig:
     if isinstance(amazon_sections, dict):
         amazon_sections = [amazon_sections]
     amazon_accounts = [
-        AmazonAccountConfig(label=section.get("label", "default"))
-        for section in amazon_sections
+        AmazonAccountConfig(label=section.get("label", "default")) for section in amazon_sections
     ]
 
     # Parse [sheets] section for Google Sheets integration (optional).
@@ -230,7 +253,9 @@ def load_config(root: Path) -> AppConfig:
     sheets_config = None
     if sheets_data:
         sheets_config = SheetsConfig(
-            credentials_file=sheets_data.get("credentials_file", ".auth/google-service-account.json"),
+            credentials_file=sheets_data.get(
+                "credentials_file", ".auth/google-service-account.json"
+            ),
             spreadsheet_id=sheets_data.get("spreadsheet_id", ""),
             worksheet_name=sheets_data.get("worksheet_name", "Raw Data"),
         )
@@ -292,12 +317,26 @@ def load_rules(root: Path) -> list[MerchantRule]:
 
     for pattern, value in data.get("user_rules", {}).items():
         cat, subcat, recurring = _parse_category_value(value)
-        rules.append(MerchantRule(pattern=pattern, category=cat, subcategory=subcat, recurring=recurring, source="user"))
+        rules.append(
+            MerchantRule(
+                pattern=pattern,
+                category=cat,
+                subcategory=subcat,
+                recurring=recurring,
+                source="user",
+            )
+        )
 
     for pattern, value in data.get("learned_rules", {}).items():
         cat, subcat, recurring = _parse_category_value(value)
         rules.append(
-            MerchantRule(pattern=pattern, category=cat, subcategory=subcat, recurring=recurring, source="learned")
+            MerchantRule(
+                pattern=pattern,
+                category=cat,
+                subcategory=subcat,
+                recurring=recurring,
+                source="learned",
+            )
         )
 
     return rules
@@ -347,11 +386,8 @@ def save_learned_rules(root: Path, rules: list[MerchantRule]) -> None:
     # Find where [learned_rules] starts and preserve everything before it.
     marker = "[learned_rules]"
     idx = original_text.find(marker)
-    if idx == -1:
-        # No [learned_rules] section yet -- append one.
-        prefix = original_text.rstrip() + "\n\n"
-    else:
-        prefix = original_text[:idx]
+    # No [learned_rules] section yet -> append one.
+    prefix = original_text.rstrip() + "\n\n" if idx == -1 else original_text[:idx]
 
     # Build the new [learned_rules] section using tomli_w for correct quoting.
     learned = [r for r in rules if r.source == "learned"]

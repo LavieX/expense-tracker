@@ -49,6 +49,7 @@ MFA_TIMEOUT = 180  # seconds
 @dataclass
 class VenmoTransaction:
     """A single Venmo transaction with memo detail."""
+
     transaction_id: str
     date: date
     amount: Decimal
@@ -117,6 +118,7 @@ def scrape_venmo_transactions(
 
         try:
             from expense_tracker.download.base import get_credentials
+
             username, password = get_credentials(entry_title=acct["entry_title"])
         except Exception as exc:
             # Credentials may be unavailable (pass-cli not installed/logged
@@ -126,7 +128,8 @@ def scrape_venmo_transactions(
             logger.warning(
                 "Could not get credentials for Venmo (%s): %s. "
                 "Falling back to saved browser session.",
-                label, exc,
+                label,
+                exc,
             )
             username, password = "", ""
 
@@ -144,13 +147,16 @@ def scrape_venmo_transactions(
 
             try:
                 txns = _scrape_account(
-                    page, username, password, label, year_int, mon_int,
+                    page,
+                    username,
+                    password,
+                    label,
+                    year_int,
+                    mon_int,
                     login_url=acct.get("url"),
                 )
                 all_transactions.extend(txns)
-                logger.info(
-                    "Venmo (%s): found %d transactions for %s", label, len(txns), month
-                )
+                logger.info("Venmo (%s): found %d transactions for %s", label, len(txns), month)
             except Exception as exc:
                 logger.error("Venmo scraping failed (%s): %s", label, exc)
             finally:
@@ -160,14 +166,17 @@ def scrape_venmo_transactions(
 
 
 def _scrape_account(
-    page, username: str, password: str, label: str,
-    year: int, month: int, login_url: str | None = None,
+    page,
+    username: str,
+    password: str,
+    label: str,
+    year: int,
+    month: int,
+    login_url: str | None = None,
 ) -> list[VenmoTransaction]:
     """Log into one Venmo account and fetch its transactions via the API."""
 
-    page.goto(
-        login_url or VENMO_LOGIN_URL, wait_until="domcontentloaded", timeout=30_000
-    )
+    page.goto(login_url or VENMO_LOGIN_URL, wait_until="domcontentloaded", timeout=30_000)
     time.sleep(3)
 
     # Check if we need to log in
@@ -177,25 +186,18 @@ def _scrape_account(
         # Fill login form
         try:
             email_input = page.query_selector(
-                'input[name="phoneEmailUsername"], '
-                'input[type="email"], '
-                'input[name="email"]'
+                'input[name="phoneEmailUsername"], input[type="email"], input[name="email"]'
             )
             if email_input:
                 email_input.fill(username)
 
-            pass_input = page.query_selector(
-                'input[name="password"], input[type="password"]'
-            )
+            pass_input = page.query_selector('input[name="password"], input[type="password"]')
             if pass_input:
                 pass_input.fill(password)
 
             time.sleep(1)
 
-            signin_btn = page.query_selector(
-                'button:has-text("Sign In"), '
-                'button[type="submit"]'
-            )
+            signin_btn = page.query_selector('button:has-text("Sign In"), button[type="submit"]')
             if signin_btn:
                 signin_btn.click()
 
@@ -244,7 +246,11 @@ def _fetch_own_external_id(context) -> str | None:
 
 
 def _fetch_stories(
-    context, external_id: str, label: str, month_start: date, month_end: date,
+    context,
+    external_id: str,
+    label: str,
+    month_start: date,
+    month_end: date,
     max_pages: int = 50,
 ) -> list[VenmoTransaction]:
     """Page through ``/api/stories`` (newest first), collecting transactions
@@ -300,7 +306,9 @@ def _parse_story_date(date_str: str) -> date | None:
 
 
 def _story_to_transaction(
-    story: dict, label: str, txn_date: date,
+    story: dict,
+    label: str,
+    txn_date: date,
 ) -> VenmoTransaction | None:
     """Convert one ``/api/stories`` entry into a :class:`VenmoTransaction`."""
     # Observed format is e.g. "- $1.00" -- a space between the sign and the
@@ -355,7 +363,8 @@ def match_venmo_to_bank(
 
     # Filter bank txns to just Venmo entries
     venmo_bank = [
-        t for t in bank_txns
+        t
+        for t in bank_txns
         if "venmo" in (t.get("merchant", "") + t.get("description", "")).lower()
     ]
 
@@ -384,14 +393,16 @@ def match_venmo_to_bank(
                 best_date_diff = diff
 
         if best_match:
-            matches.append({
-                "bank_transaction_id": best_match["transaction_id"],
-                "venmo_note": vtxn.note,
-                "venmo_payer": vtxn.payer,
-                "venmo_payee": vtxn.payee,
-                "venmo_type": vtxn.transaction_type,
-                "venmo_account": vtxn.account_label,
-            })
+            matches.append(
+                {
+                    "bank_transaction_id": best_match["transaction_id"],
+                    "venmo_note": vtxn.note,
+                    "venmo_payer": vtxn.payer,
+                    "venmo_payee": vtxn.payee,
+                    "venmo_type": vtxn.transaction_type,
+                    "venmo_account": vtxn.account_label,
+                }
+            )
             matched_bank_ids.add(best_match["transaction_id"])
             matched_venmo_ids.add(vtxn.transaction_id)
 

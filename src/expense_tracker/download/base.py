@@ -37,10 +37,15 @@ def get_credentials(entry_title: str, vault_name: str = DEFAULT_VAULT) -> tuple[
     try:
         result = subprocess.run(
             [
-                "pass-cli", "item", "view",
-                "--item-title", entry_title,
-                "--vault-name", vault_name,
-                "--output", "json",
+                "pass-cli",
+                "item",
+                "view",
+                "--item-title",
+                entry_title,
+                "--vault-name",
+                vault_name,
+                "--output",
+                "json",
             ],
             capture_output=True,
             text=True,
@@ -48,8 +53,7 @@ def get_credentials(entry_title: str, vault_name: str = DEFAULT_VAULT) -> tuple[
         )
     except FileNotFoundError:
         raise RuntimeError(
-            "pass-cli is not installed. Install Proton Pass's CLI and run "
-            "'pass-cli login' first."
+            "pass-cli is not installed. Install Proton Pass's CLI and run 'pass-cli login' first."
         ) from None
 
     if result.returncode != 0:
@@ -64,8 +68,7 @@ def get_credentials(entry_title: str, vault_name: str = DEFAULT_VAULT) -> tuple[
     password = login.get("password") or ""
     if not username or not password:
         raise ValueError(
-            f"Proton Pass entry {entry_title!r} has no username/email or "
-            "password set."
+            f"Proton Pass entry {entry_title!r} has no username/email or password set."
         )
 
     logger.info("Credentials from Proton Pass (title: %s)", entry_title)
@@ -79,8 +82,9 @@ def profile_dir(bank: str, auth_dir: Path = DEFAULT_AUTH_DIR) -> Path:
     return d
 
 
-def download_dir(bank: str, root: Path = Path.cwd()) -> Path:
+def download_dir(bank: str, root: Path | None = None) -> Path:
     """Return (and create) the input directory for *bank*."""
+    root = Path.cwd() if root is None else root
     d = root / "input" / bank
     d.mkdir(parents=True, exist_ok=True)
     return d

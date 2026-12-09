@@ -328,7 +328,9 @@ def sample_transactions() -> list[Transaction]:
             account="Elevations Credit Union",
             txn_date=date(2026, 2, 8),
             merchant="CAPITAL ONE",
-            description="CAPITAL ONE TYPE: CRCARDPMT  ID: 9541719318 CO: CAPITAL ONE  NAME: LAVIE TOBEY",
+            description=(
+                "CAPITAL ONE TYPE: CRCARDPMT  ID: 9541719318 CO: CAPITAL ONE  NAME: LAVIE TOBEY"
+            ),
             amount=Decimal("-474.90"),
             row_ordinal=3,
             is_transfer=True,

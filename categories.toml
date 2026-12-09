@@ -1,37 +1,58 @@
-# Category taxonomy -- the valid categories and subcategories
+# Category taxonomy -- the valid categories and subcategories.
+# The single source of truth: rules, corrections (expense learn / update), and
+# LLM output are all validated against this file.
 
 [Housing]
 subcategories = ["Mortgage", "Rent", "HOA", "Cleaning", "Remodel"]
 
 [Utilities]
-subcategories = ["Electric/Water/Internet", "Natural Gas", "Mobile Phone", "Television", "Subscriptions"]
+subcategories = [
+    "Electric/Water/Internet", "Natural Gas", "Mobile Phone", "Television", "Subscriptions",
+]
 
 ["Food & Dining"]
-subcategories = ["Groceries", "Restaurants", "Fast Food", "Coffee", "Alcohol", "Delivery", "Cafeteria"]
+subcategories = [
+    "Groceries", "Restaurants", "Fast Food", "Coffee", "Alcohol", "Delivery", "Cafeteria",
+]
 
 [Transportation]
-subcategories = ["Gas/Fuel", "EV Charging", "Parking", "Tolls", "Public Transit", "Rideshare", "Service & Maintenance", "Registration/DMV"]
+subcategories = [
+    "Gas/Fuel", "EV Charging", "Parking", "Tolls", "Public Transit", "Rideshare",
+    "Service & Maintenance", "Registration/DMV",
+]
 
 [Kids]
-subcategories = ["Clothing", "Supplies", "Activities", "Toys", "Games", "School", "Preschool", "Camps", "Subscriptions", "Gifts"]
+subcategories = [
+    "Clothing", "Supplies", "Activities", "Toys", "Games", "School", "Preschool", "Camps",
+    "Subscriptions", "Gifts", "Books",
+]
 
 ["Health & Fitness"]
 subcategories = ["Gym/Classes", "Skiing", "Biking", "Hockey", "Race/Event Fees", "Equipment"]
 
 [Healthcare]
-subcategories = ["Doctor", "Dental", "Vision", "Pharmacy", "Therapy", "Physical Therapy", "Urgent Care", "Medical", "Wellness", "Supplements"]
+subcategories = [
+    "Doctor", "Dental", "Vision", "Pharmacy", "Therapy", "Physical Therapy", "Urgent Care",
+    "Medical", "Wellness", "Supplements",
+]
 
 [Entertainment]
 subcategories = ["Concerts", "Shows", "Movies", "Games", "Subscriptions", "Events", "Travel"]
 
 [Shopping]
-subcategories = ["Clothing", "Electronics", "Home Goods", "Books", "Jewelry", "Sporting Goods", "Office Supplies", "General", "Party Supplies"]
+subcategories = [
+    "Clothing", "Electronics", "Home Goods", "Books", "Jewelry", "Sporting Goods",
+    "Office Supplies", "General", "Party Supplies",
+]
 
 ["Home & Garden"]
-subcategories = ["Maintenance & Repairs", "Furniture & Decor", "Appliances", "Garden & Lawn", "Tools & Hardware", "Home Services", "Kitchen"]
+subcategories = [
+    "Maintenance & Repairs", "Furniture & Decor", "Appliances", "Garden & Lawn", "Tools & Hardware",
+    "Home Services", "Kitchen", "Household Supplies", "Hot Tub",
+]
 
 ["Personal Care"]
-subcategories = ["Haircut/Barber", "Beauty/Spa", "Cosmetics", "Grooming"]
+subcategories = ["Haircut/Barber", "Beauty/Spa", "Cosmetics", "Grooming", "Skincare"]
 
 [Pets]
 subcategories = ["Food", "Vet", "Daycare/Boarding", "Grooming", "Supplies"]
@@ -40,7 +61,9 @@ subcategories = ["Food", "Vet", "Daycare/Boarding", "Grooming", "Supplies"]
 subcategories = ["Gifts", "Donations", "Flowers"]
 
 [Travel]
-subcategories = ["Flight", "Hotel/Lodging", "Rental Car/Transport", "Vacation/Activities", "Baggage/Fees"]
+subcategories = [
+    "Flight", "Hotel/Lodging", "Rental Car/Transport", "Vacation/Activities", "Baggage/Fees",
+]
 
 [Education]
 subcategories = ["Tuition", "Books & Supplies", "Courses/Training"]
@@ -49,7 +72,15 @@ subcategories = ["Tuition", "Books & Supplies", "Courses/Training"]
 subcategories = []
 
 [Business]
-subcategories = ["Software", "Advertising", "Photography", "Expenses", "Legal", "Website"]
+subcategories = [
+    "Software", "Advertising", "Photography", "Expenses", "Legal", "Website", "Reimbursable",
+]
+
+[Taxes]
+subcategories = ["Federal", "State"]
+
+[Income]
+subcategories = ["Reimbursement"]
 
 [Miscellaneous]
-subcategories = ["Transfers"]
+subcategories = ["Transfers", "Fees", "Cash/ATM", "Moving", "Shipping"]

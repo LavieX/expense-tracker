@@ -14,15 +14,21 @@ Detection algorithm:
 from __future__ import annotations
 
 import csv
+import re
 from collections import defaultdict
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
 from expense_tracker.models import Transaction
 
+_MONTH_FILE = re.compile(r"\d{4}-\d{2}")
 
-def detect_recurring(transactions: list[Transaction], output_dir: Path) -> list[str]:
+
+def detect_recurring(
+    transactions: list[Transaction],
+    output_dir: Path,
+    exclude_month: str | None = None,
+) -> list[str]:
     """Detect merchants that appear to be recurring charges.
 
     Scans existing output CSVs in the output directory to build a historical
@@ -34,12 +40,15 @@ def detect_recurring(transactions: list[Transaction], output_dir: Path) -> list[
         transactions: Current batch of transactions (not used for detection,
             but included for potential future enhancements).
         output_dir: Directory containing historical monthly CSV files.
+        exclude_month: ``YYYY-MM`` being processed.  Its own ``output/``
+            file (from an earlier run) is skipped so re-processing a month
+            is idempotent instead of counting the month as its own history.
 
     Returns:
         A list of merchant patterns that appear to be recurring.
     """
     # Collect all historical transactions from output CSVs
-    historical = _load_historical_transactions(output_dir)
+    historical = _load_historical_transactions(output_dir, exclude_month=exclude_month)
 
     # Group by merchant (case-insensitive)
     merchant_data: dict[str, list[tuple[str, Decimal]]] = defaultdict(list)
@@ -66,9 +75,7 @@ def detect_recurring(transactions: list[Transaction], output_dir: Path) -> list[
 
         # Check if amounts are similar (within 20% variance)
         # Use the median amount from each month for comparison
-        monthly_amounts = [
-            sum(amounts) / len(amounts) for amounts in months_seen.values()
-        ]
+        monthly_amounts = [sum(amounts) / len(amounts) for amounts in months_seen.values()]
 
         if _amounts_are_similar(monthly_amounts):
             recurring_merchants.append(merchant)
@@ -76,11 +83,18 @@ def detect_recurring(transactions: list[Transaction], output_dir: Path) -> list[
     return recurring_merchants
 
 
-def _load_historical_transactions(output_dir: Path) -> list[dict[str, str]]:
-    """Load all transactions from CSV files in the output directory.
+def _load_historical_transactions(
+    output_dir: Path,
+    exclude_month: str | None = None,
+) -> list[dict[str, str]]:
+    """Load all transactions from monthly CSV files in the output directory.
+
+    Only files named exactly ``YYYY-MM.csv`` are read -- a corrected copy
+    (``YYYY-MM-corrected.csv``) or any other CSV would double-count a month.
 
     Args:
         output_dir: Directory containing monthly CSV files (YYYY-MM.csv).
+        exclude_month: Month (``YYYY-MM``) whose file should be skipped.
 
     Returns:
         List of transaction dicts with keys matching CSV columns.
@@ -90,8 +104,9 @@ def _load_historical_transactions(output_dir: Path) -> list[dict[str, str]]:
     if not output_dir.is_dir():
         return historical
 
-    # Find all CSV files matching YYYY-MM.csv pattern
     for csv_path in sorted(output_dir.glob("*.csv")):
+        if not _MONTH_FILE.fullmatch(csv_path.stem) or csv_path.stem == exclude_month:
+            continue
         try:
             with open(csv_path, newline="", encoding="utf-8") as f:
                 reader = csv.DictReader(f)

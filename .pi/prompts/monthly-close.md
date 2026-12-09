@@ -9,9 +9,10 @@ lint+tests if you change code). Use the project venv binaries (`.venv/bin/`).
 
 Execute these steps in order, stopping at each GATE for user confirmation:
 
-1. **Download bank CSVs** (Playwright, hits real bank accounts — confirm with
-   the user first). May require interactive MFA:
-   `.venv/bin/expense download --month $1`
+1. **Confirm the bank CSVs landed.** The user downloads them by hand (bank
+   bot detection blocks `expense download` — never run it) and kicks off
+   with "new files are ready". Check names/timestamps only, never contents:
+   `ls -lt input/*/` — flag any account without a fresh file.
 2. **Enrich** (also browser automation against real retailer accounts — confirm
    first). Skip any source the user doesn't want:
    `.venv/bin/expense enrich --month $1 --source amazon`
@@ -20,7 +21,9 @@ Execute these steps in order, stopping at each GATE for user confirmation:
 3. **Process**:
    `.venv/bin/expense process --month $1 --verbose`
 4. **GATE — review.** Show the user the processing summary: categorization
-   rate, top uncategorized merchants, warnings, and spending by category.
+   rate, per-institution counts, top uncategorized merchants, warnings
+   (including any "outside categories.toml taxonomy" ones), and spending
+   by category.
    Ask whether they want to correct anything before learning.
 5. **Learn** (only after the user produces a corrected CSV):
    `.venv/bin/expense learn --original output/$1.csv --corrected output/$1-corrected.csv --verbose`

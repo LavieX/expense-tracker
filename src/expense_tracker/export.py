@@ -180,6 +180,8 @@ def print_summary(
     - Enrichment statistics (how many were split from a parent).
     - Categorization breakdown: rule match, LLM, uncategorized.
     - Top uncategorized merchants with transaction count and total amount.
+    - Top missing-subcategory groups (category, merchant, and product
+      description for enriched splits).
     - Spending by category (sorted by absolute amount descending).
     - Warnings and errors, if any.
 
@@ -225,14 +227,29 @@ def print_summary(
 
     # --- Missing subcategory (categorized but with a blank subcategory,
     # for a category that's expected to have one) ---
-    no_subcategory_cats = {
-        c["name"] for c in (categories or []) if not c.get("subcategories")
-    }
-    missing_subcategory_count = sum(
-        1
+    no_subcategory_cats = {c["name"] for c in (categories or []) if not c.get("subcategories")}
+    missing_subcategory = [
+        t
         for t in categorized
         if not t.subcategory.strip() and t.category not in no_subcategory_cats
-    )
+    ]
+    missing_subcategory_count = len(missing_subcategory)
+
+    # Group so the reviewer can see *what* is missing a subcategory without
+    # opening the CSV.  Enriched splits share a retailer merchant ("Amazon"),
+    # so the product description is the useful part of their label.
+    missing_label_count: Counter[str] = Counter()
+    missing_label_amount: defaultdict[str, Decimal] = defaultdict(Decimal)
+    for t in missing_subcategory:
+        label = f"{t.category} | {t.merchant}"
+        if t.split_from and t.description:
+            label += f": {t.description[:45]}"
+        missing_label_count[label] += 1
+        missing_label_amount[label] += t.amount
+    top_missing_subcategory = sorted(
+        missing_label_count,
+        key=lambda label: (-missing_label_count[label], missing_label_amount[label]),
+    )[:15]
     if missing_subcategory_count > 0:
         pipeline_result.warnings.append(
             f"{missing_subcategory_count} transaction(s) categorized but missing a subcategory"
@@ -298,6 +315,15 @@ def print_summary(
             count = uncat_merchant_count[merchant]
             total = abs(uncat_merchant_amount[merchant])
             print(f"  {i:>2}. {merchant:<30} ({count} txns, ${total:,.2f})")
+
+    # Top missing-subcategory groups
+    if top_missing_subcategory:
+        print()
+        print(f"Missing subcategory (top {len(top_missing_subcategory)}):")
+        for i, label in enumerate(top_missing_subcategory, start=1):
+            count = missing_label_count[label]
+            total = abs(missing_label_amount[label])
+            print(f"  {i:>2}. {label:<60} ({count} txns, ${total:,.2f})")
 
     # Spending by category
     if sorted_categories:

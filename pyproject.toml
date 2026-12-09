@@ -28,7 +28,8 @@ expense = "expense_tracker.cli:cli"
 dev = [
     "pytest>=8.0",
     "pytest-cov>=6.0",
-    "ruff>=0.8",
+    # Pinned: unpinned ruff let new releases add rules and break CI.
+    "ruff==0.16.10",
 ]
 enrichment = [
     "playwright>=1.40",
@@ -58,6 +59,11 @@ select = [
     "B",   # flake8-bugbear
     "SIM", # flake8-simplify
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Inline bank-CSV fixtures inside triple-quoted strings can't be wrapped.
+"tests/test_integration.py" = ["E501"]
+"tests/test_pipeline.py" = ["E501"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

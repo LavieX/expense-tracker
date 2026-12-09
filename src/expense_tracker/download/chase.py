@@ -16,6 +16,7 @@ elements by text content and click them by coordinate.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import date, timedelta
 from pathlib import Path
@@ -48,14 +49,14 @@ async def _ensure_logged_in(page, username: str, password: str, headless: bool) 
     """Navigate to Chase and log in if needed.  Returns True if on dashboard."""
     await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30_000)
 
-    for i in range(10):
+    for _i in range(10):
         await asyncio.sleep(2)
         try:
             text = await page.evaluate("document.body.innerText.substring(0, 500)")
             if _is_dashboard(text):
                 print("  Already logged in (session remembered)!")
                 return True
-        except:
+        except Exception:
             pass
 
     if headless:
@@ -67,20 +68,18 @@ async def _ensure_logged_in(page, username: str, password: str, headless: bool) 
         iframe = await iframe_el.content_frame()
         await iframe.fill("#userId-input-field-input", username)
         await iframe.fill("#password-input-field-input", password)
-        try:
+        with contextlib.suppress(Exception):
             await iframe.check("#rememberMe")
-        except:
-            pass
         print("  Creds filled. Complete MFA and sign in...")
 
-    for i in range(MFA_TIMEOUT // 3):
+    for _i in range(MFA_TIMEOUT // 3):
         await asyncio.sleep(3)
         try:
             text = await page.evaluate("document.body.innerText.substring(0, 500)")
             if _is_dashboard(text):
                 print("  Dashboard loaded!")
                 return True
-        except:
+        except Exception:
             pass
 
     return False
@@ -120,10 +119,11 @@ async def _find_shadow_element(page, text_content: str) -> dict | None:
 
 async def download_chase(
     month: str,
-    root: Path = Path.cwd(),
+    root: Path | None = None,
     auth_dir: Path = DEFAULT_AUTH_DIR,
     headless: bool = False,
 ) -> Path | None:
+    root = Path.cwd() if root is None else root
     username, password = get_credentials(entry_title=PASS_ENTRY)
 
     year, mon = month.split("-")
@@ -147,9 +147,7 @@ async def download_chase(
         await page.goto(DOWNLOAD_URL, wait_until="domcontentloaded", timeout=30_000)
         for _ in range(15):
             await asyncio.sleep(2)
-            count = await page.evaluate(
-                'document.querySelectorAll("mds-select").length'
-            )
+            count = await page.evaluate('document.querySelectorAll("mds-select").length')
             if count >= 3:
                 break
         await asyncio.sleep(2)
@@ -181,14 +179,12 @@ async def download_chase(
                 print(f"  ✓ {out}")
                 await context.close()
                 return out
-            except:
+            except Exception:
                 await context.close()
                 return None
 
         # Fill date inputs (they appear after selecting date range).
-        for mds_input in await page.locator(
-            "mds-text-input, mds-date-input"
-        ).all():
+        for mds_input in await page.locator("mds-text-input, mds-date-input").all():
             label = (await mds_input.get_attribute("label") or "").lower()
             try:
                 inner = mds_input.locator("input").first
@@ -236,6 +232,6 @@ async def download_chase(
                 print(f"  ✓ {out}")
                 await context.close()
                 return out
-            except:
+            except Exception:
                 await context.close()
                 return None

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from expense_tracker.enrichment.browser import resolve_browser_channel
 from expense_tracker.enrichment.cache import (
@@ -36,6 +37,11 @@ from expense_tracker.enrichment.cache import (
     EnrichmentItem,
     write_cache_file,
 )
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
+
+    from expense_tracker.enrichment import EnrichmentResult
 
 logger = logging.getLogger(__name__)
 
@@ -178,8 +184,7 @@ def match_orders_to_transactions(
         if len(available) != 1:
             if len(available) > 1:
                 logger.warning(
-                    "Ambiguous match for order %s ($%s on %s): "
-                    "%d candidate transactions",
+                    "Ambiguous match for order %s ($%s on %s): %d candidate transactions",
                     order.order_id,
                     order.order_total,
                     order.order_date,
@@ -191,14 +196,11 @@ def match_orders_to_transactions(
 
         # Check the reverse: is this transaction also unambiguous?
         reverse_candidates = txn_candidates.get(matched_txn["transaction_id"], [])
-        reverse_available = [
-            o for o in reverse_candidates if o.order_id not in matched_order_ids
-        ]
+        reverse_available = [o for o in reverse_candidates if o.order_id not in matched_order_ids]
         if len(reverse_available) != 1:
             if len(reverse_available) > 1:
                 logger.warning(
-                    "Ambiguous match for transaction %s ($%s on %s): "
-                    "%d candidate orders",
+                    "Ambiguous match for transaction %s ($%s on %s): %d candidate orders",
                     matched_txn["transaction_id"],
                     matched_txn["amount"],
                     matched_txn["date"],
@@ -408,7 +410,7 @@ class AmazonEnrichmentProvider:
         month: str,
         root: Path,
         transactions: list[dict] | None = None,
-    ) -> "EnrichmentResult":
+    ) -> EnrichmentResult:
         """Run Amazon enrichment for *month* with a single default account.
 
         This is the backward-compatible entry point. For multi-account
@@ -438,7 +440,7 @@ class AmazonEnrichmentProvider:
         root: Path,
         amazon_accounts: list,
         transactions: list[dict] | None = None,
-    ) -> "EnrichmentResult":
+    ) -> EnrichmentResult:
         """Run Amazon enrichment across multiple accounts for *month*.
 
         Scrapes each configured Amazon account sequentially, merges all
@@ -482,7 +484,10 @@ class AmazonEnrichmentProvider:
 
             try:
                 orders = self._scrape_orders(
-                    first_day, last_day, auth_dir, cache_dir=cache_dir,
+                    first_day,
+                    last_day,
+                    auth_dir,
+                    cache_dir=cache_dir,
                 )
                 # Tag each order with the account label.
                 for order in orders:
@@ -515,9 +520,7 @@ class AmazonEnrichmentProvider:
         # Update per-account matched counts.
         matched_by_label: dict[str, int] = {}
         for order, _ in matched:
-            matched_by_label[order.account_label] = (
-                matched_by_label.get(order.account_label, 0) + 1
-            )
+            matched_by_label[order.account_label] = matched_by_label.get(order.account_label, 0) + 1
         for stat in account_stats:
             stat.orders_matched = matched_by_label.get(stat.label, 0)
 
@@ -531,8 +534,7 @@ class AmazonEnrichmentProvider:
             if len(order.items) > 3:
                 item_names += f" (+{len(order.items) - 3} more)"
             unmatched_details.append(
-                f"Order {order.order_id} ({order.order_date}, "
-                f"${order.order_total}): {item_names}"
+                f"Order {order.order_id} ({order.order_date}, ${order.order_total}): {item_names}"
             )
 
         # Write cache files for matched orders.
@@ -648,9 +650,7 @@ class AmazonEnrichmentProvider:
                     cookies = state.get("cookies", [])
                     if cookies:
                         context.add_cookies(cookies)
-                        logger.info(
-                            "Restored %d cookie(s) from %s", len(cookies), state_path
-                        )
+                        logger.info("Restored %d cookie(s) from %s", len(cookies), state_path)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Could not restore storage state %s: %s", state_path, exc)
 
@@ -680,7 +680,10 @@ class AmazonEnrichmentProvider:
 
                 # Scrape orders across all pages.
                 orders = self._scrape_all_pages(
-                    page, first_day, last_day, cache_dir=cache_dir,
+                    page,
+                    first_day,
+                    last_day,
+                    cache_dir=cache_dir,
                 )
 
                 # Some order types (e.g. Whole Foods Market pickup/delivery)
@@ -694,9 +697,7 @@ class AmazonEnrichmentProvider:
                 # categorization entirely).
                 for order in orders:
                     if len(order.items) == 1 and order.items[0].name == "Amazon order":
-                        better_items = self._fetch_items_from_print_summary(
-                            page, order.order_id
-                        )
+                        better_items = self._fetch_items_from_print_summary(page, order.order_id)
                         if better_items:
                             order.items = better_items
 
@@ -714,7 +715,9 @@ class AmazonEnrichmentProvider:
         return orders
 
     def _fetch_items_from_print_summary(
-        self, page: Page, order_id: str,  # noqa: F821
+        self,
+        page: Page,
+        order_id: str,
     ) -> list[AmazonLineItem]:
         """Fetch real item names/prices from Amazon's plain-text print-summary page.
 
@@ -739,7 +742,7 @@ class AmazonEnrichmentProvider:
 
         return _parse_print_summary_items(text)
 
-    def _needs_login(self, page: "Page") -> bool:  # noqa: F821
+    def _needs_login(self, page: Page) -> bool:  # noqa: F821
         """Check if the current page is an Amazon auth/challenge page.
 
         Amazon routes every signin/2FA/challenge/register flow through
@@ -749,7 +752,7 @@ class AmazonEnrichmentProvider:
         url = page.url.lower()
         return "/ap/" in url or "/signin" in url
 
-    def _logged_in(self, page: "Page") -> bool:  # noqa: F821
+    def _logged_in(self, page: Page) -> bool:  # noqa: F821
         """Return True when the browser holds an Amazon authentication cookie.
 
         A URL check is not trustworthy here: Amazon routes through the
@@ -764,12 +767,9 @@ class AmazonEnrichmentProvider:
             return False
         if self._needs_login(page):
             return False
-        return any(
-            c.get("name", "").startswith(("at-", "sess-at-", "x-acb"))
-            for c in cookies
-        )
+        return any(c.get("name", "").startswith(("at-", "sess-at-", "x-acb")) for c in cookies)
 
-    def _wait_for_login(self, page: "Page") -> None:  # noqa: F821
+    def _wait_for_login(self, page: Page) -> None:  # noqa: F821
         """Wait for the user to complete Amazon login (including 2FA).
 
         Polls until the page is on a real non-auth Amazon URL and stays there,
@@ -797,13 +797,11 @@ class AmazonEnrichmentProvider:
                 logger.debug("Login polling error: %s", exc)
             page.wait_for_timeout(1000)
 
-        raise TimeoutError(
-            f"Amazon login not completed within {timeout_seconds} s"
-        )
+        raise TimeoutError(f"Amazon login not completed within {timeout_seconds} s")
 
     def _scrape_all_pages(
         self,
-        page: "Page",  # noqa: F821
+        page: Page,  # noqa: F821
         first_day: date,
         last_day: date,
         cache_dir: Path | None = None,
@@ -849,18 +847,13 @@ class AmazonEnrichmentProvider:
                     debug_path = cache_dir / "debug-amazon-page.html"
                     try:
                         cache_dir.mkdir(parents=True, exist_ok=True)
-                        debug_path.write_text(
-                            page.content(), encoding="utf-8"
-                        )
+                        debug_path.write_text(page.content(), encoding="utf-8")
                         logger.error(
-                            "Order card selector timed out. "
-                            "Page HTML saved to %s for debugging.",
+                            "Order card selector timed out. Page HTML saved to %s for debugging.",
                             debug_path,
                         )
                     except Exception as dump_exc:
-                        logger.error(
-                            "Failed to save debug HTML: %s", dump_exc
-                        )
+                        logger.error("Failed to save debug HTML: %s", dump_exc)
                 raise
 
             page_orders = self._scrape_page_orders(page, first_day, last_day)
@@ -873,8 +866,7 @@ class AmazonEnrichmentProvider:
                     cache_dir.mkdir(parents=True, exist_ok=True)
                     debug_path.write_text(page.content(), encoding="utf-8")
                     logger.warning(
-                        "Page 1 had 0 parseable orders. "
-                        "HTML saved to %s for selector debugging.",
+                        "Page 1 had 0 parseable orders. HTML saved to %s for selector debugging.",
                         debug_path,
                     )
                 except Exception as dump_exc:
@@ -883,17 +875,13 @@ class AmazonEnrichmentProvider:
             # Check for next page.  Amazon's pagination uses <ul class="a-pagination">
             # with the last <li> containing the "next" link.
             next_button = page.query_selector(
-                "ul.a-pagination li.a-last a, "
-                ".a-pagination .a-last a, "
-                "li.a-last a"
+                "ul.a-pagination li.a-last a, .a-pagination .a-last a, li.a-last a"
             )
             if next_button is None:
                 break
 
             # Check if the next button is disabled.
-            parent_li = next_button.evaluate_handle(
-                "el => el.closest('li')"
-            ).as_element()
+            parent_li = next_button.evaluate_handle("el => el.closest('li')").as_element()
             if parent_li and "a-disabled" in (parent_li.get_attribute("class") or ""):
                 break
 
@@ -904,7 +892,7 @@ class AmazonEnrichmentProvider:
 
     def _scrape_page_orders(
         self,
-        page: "Page",  # noqa: F821
+        page: Page,  # noqa: F821
         first_day: date,
         last_day: date,
     ) -> list[AmazonOrder]:
@@ -927,9 +915,7 @@ class AmazonEnrichmentProvider:
         # like ``.js-order-card`` are kept as fallbacks since Amazon may
         # serve different HTML to different users.
         order_cards = page.query_selector_all(
-            "div.order-card, div.order, "
-            ".js-order-card, "
-            "[data-component='orderCard']"
+            "div.order-card, div.order, .js-order-card, [data-component='orderCard']"
         )
 
         for card in order_cards:
@@ -965,7 +951,8 @@ class AmazonEnrichmentProvider:
         date_match = re.search(
             r"(?:Order\s*placed|Ordered\s*on)[:\s]*"
             r"(\w+\s+\d{1,2},?\s+\d{4})",
-            card_text, re.IGNORECASE,
+            card_text,
+            re.IGNORECASE,
         )
         if date_match:
             order_date = _parse_date(date_match.group(1))
@@ -983,7 +970,9 @@ class AmazonEnrichmentProvider:
 
         # --- Extract order total via regex on card text ---
         total_match = re.search(
-            r"Total[:\s]*\$?([\d,]+\.\d{2})", card_text, re.IGNORECASE,
+            r"Total[:\s]*\$?([\d,]+\.\d{2})",
+            card_text,
+            re.IGNORECASE,
         )
         if total_match:
             order_total = _parse_price(total_match.group(0))
@@ -1034,9 +1023,7 @@ class AmazonEnrichmentProvider:
             items=items,
         )
 
-    def _parse_line_items(
-        self, card, order_total: Decimal
-    ) -> list[AmazonLineItem]:
+    def _parse_line_items(self, card, order_total: Decimal) -> list[AmazonLineItem]:
         """Extract line items from an order card.
 
         If individual item prices cannot be determined, falls back to a
@@ -1139,9 +1126,7 @@ class AmazonEnrichmentProvider:
             if product_el:
                 product_name = product_el.inner_text().strip() or "Amazon order"
 
-            items = [
-                AmazonLineItem(name=product_name, price=order_total)
-            ]
+            items = [AmazonLineItem(name=product_name, price=order_total)]
         elif all(item.price == 0 for item in items):
             # Prices not available; distribute order total evenly.
             per_item = order_total / len(items)

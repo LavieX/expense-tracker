@@ -24,12 +24,10 @@ from click.testing import CliRunner
 
 from expense_tracker.cli import cli
 from expense_tracker.enrichment.target import (
-    AMOUNT_TOLERANCE,
-    DATE_MATCH_WINDOW_DAYS,
+    _INSTORE_ORDER_ID_RE,
     REDCARD_DISCOUNT_FACTOR,
     TargetLineItem,
     TargetOrder,
-    _INSTORE_ORDER_ID_RE,
     _parse_price,
     _parse_quantity_from_name,
     _parse_target_date,
@@ -38,7 +36,6 @@ from expense_tracker.enrichment.target import (
     read_enrichment_cache,
     write_enrichment_cache,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -170,9 +167,7 @@ class TestMatchOrdersToTransactions:
     def test_redcard_discount_with_cents(self):
         """RedCard discount with rounding: $127.98 * 0.95 = $121.58."""
         order = _make_order(order_total=Decimal("127.98"))
-        redcard_amount = (Decimal("127.98") * REDCARD_DISCOUNT_FACTOR).quantize(
-            Decimal("0.01")
-        )
+        redcard_amount = (Decimal("127.98") * REDCARD_DISCOUNT_FACTOR).quantize(Decimal("0.01"))
         txn = _make_txn_dict(
             amount=-redcard_amount,
             txn_date=order.order_date,
@@ -305,9 +300,7 @@ class TestMatchOrdersToTransactions:
             txn_date=date(2026, 1, 26),
         )
 
-        matches = match_orders_to_transactions(
-            [order1, order2], [txn1, txn2]
-        )
+        matches = match_orders_to_transactions([order1, order2], [txn1, txn2])
         assert len(matches) == 2
         matched_order_ids = {m[0].order_id for m in matches}
         assert matched_order_ids == {"ORD-001", "ORD-002"}
@@ -718,16 +711,12 @@ class TestEnrichCommand:
 
     def test_enrich_invalid_source(self, runner: CliRunner):
         """Enrich with unknown source fails."""
-        result = runner.invoke(
-            cli, ["enrich", "--month", "2026-01", "--source", "walmart"]
-        )
+        result = runner.invoke(cli, ["enrich", "--month", "2026-01", "--source", "walmart"])
         assert result.exit_code != 0
 
     def test_enrich_invalid_month_format(self, runner: CliRunner):
         """Enrich with invalid month format fails."""
-        result = runner.invoke(
-            cli, ["enrich", "--month", "2026-1", "--source", "target"]
-        )
+        result = runner.invoke(cli, ["enrich", "--month", "2026-1", "--source", "target"])
         assert result.exit_code != 0
 
     @patch("expense_tracker.enrichment.target.enrich_target")
@@ -747,9 +736,7 @@ class TestEnrichCommand:
         """Successful target enrichment prints summary."""
         from expense_tracker.models import AppConfig, PipelineResult, Transaction
 
-        mock_load_config.return_value = AppConfig(
-            enrichment_cache_dir="enrichment-cache"
-        )
+        mock_load_config.return_value = AppConfig(enrichment_cache_dir="enrichment-cache")
         mock_load_categories.return_value = []
         mock_load_rules.return_value = []
 
@@ -802,16 +789,12 @@ class TestEnrichCommand:
         """ImportError from missing playwright is shown as user-facing error."""
         from expense_tracker.models import AppConfig, PipelineResult
 
-        mock_load_config.return_value = AppConfig(
-            enrichment_cache_dir="enrichment-cache"
-        )
+        mock_load_config.return_value = AppConfig(enrichment_cache_dir="enrichment-cache")
         mock_load_categories.return_value = []
         mock_load_rules.return_value = []
         mock_pipeline_run.return_value = PipelineResult(transactions=[])
 
-        mock_enrich_target.side_effect = ImportError(
-            "playwright is required for Target enrichment"
-        )
+        mock_enrich_target.side_effect = ImportError("playwright is required for Target enrichment")
 
         result = runner.invoke(
             cli,
@@ -848,7 +831,9 @@ class TestEnrichCommand:
 
         mock_provider = MagicMock()
         mock_provider.enrich.return_value = EnrichmentResult(
-            orders_found=0, orders_matched=0, cache_files_written=0,
+            orders_found=0,
+            orders_matched=0,
+            cache_files_written=0,
         )
         mock_amazon_provider_cls.return_value = mock_provider
 
@@ -878,9 +863,7 @@ class TestEnrichCommand:
         """Gift card skip count is shown when > 0."""
         from expense_tracker.models import AppConfig, PipelineResult
 
-        mock_load_config.return_value = AppConfig(
-            enrichment_cache_dir="enrichment-cache"
-        )
+        mock_load_config.return_value = AppConfig(enrichment_cache_dir="enrichment-cache")
         mock_load_categories.return_value = []
         mock_load_rules.return_value = []
         mock_pipeline_run.return_value = PipelineResult(transactions=[])
@@ -998,13 +981,7 @@ class TestInstoreOrderIdRegex:
 
     def test_extracted_from_card_text(self):
         """Extracts in-store order ID from realistic card inner text."""
-        card_text = (
-            "January 15, 2026\n"
-            "$42.50\n"
-            "6028-2218-0085-0622\n"
-            "Picked up\n"
-            "Target Minneapolis"
-        )
+        card_text = "January 15, 2026\n$42.50\n6028-2218-0085-0622\nPicked up\nTarget Minneapolis"
         m = _INSTORE_ORDER_ID_RE.search(card_text)
         assert m is not None
         assert m.group(1) == "6028-2218-0085-0622"
@@ -1089,10 +1066,7 @@ class TestInstoreDetailUrl:
         )
         # The condition in _scrape_current_page_orders that triggers detail
         # page navigation:
-        needs_prices = (
-            order.detail_url
-            and any(item.price == Decimal("0") for item in order.items)
-        )
+        needs_prices = order.detail_url and any(item.price == Decimal("0") for item in order.items)
         assert needs_prices
 
 
@@ -1215,9 +1189,7 @@ class TestParseQuantityFromName:
 
     def test_with_suffix(self):
         """Name with ' - quantity: N' suffix strips it and returns N."""
-        name, qty = _parse_quantity_from_name(
-            "Fresh Dekopon Mandarin Orange - each - quantity: 4"
-        )
+        name, qty = _parse_quantity_from_name("Fresh Dekopon Mandarin Orange - each - quantity: 4")
         assert name == "Fresh Dekopon Mandarin Orange - each"
         assert qty == 4
 
@@ -1232,3 +1204,35 @@ class TestParseQuantityFromName:
         name, qty = _parse_quantity_from_name("Milk - quantity: 1")
         assert name == "Milk"
         assert qty == 1
+
+
+class TestRequeryAfterCaptcha:
+    """A solved PerimeterX captcha reloads the page; handles must be re-fetched."""
+
+    class _Page:
+        def __init__(self, element=None, fail=False):
+            self.element = element
+            self.fail = fail
+            self.calls: list[tuple] = []
+
+        def wait_for_load_state(self, state, timeout=None):
+            self.calls.append(("load", state))
+
+        def wait_for_selector(self, selector, state=None, timeout=None):
+            self.calls.append(("selector", selector, state))
+            if self.fail:
+                raise TimeoutError("not found")
+            return self.element
+
+    def test_returns_fresh_handle_after_reload(self) -> None:
+        from expense_tracker.enrichment.target import _requery_after_captcha
+
+        fresh = object()
+        page = self._Page(element=fresh)
+        assert _requery_after_captcha(page, "#tab") is fresh
+        assert page.calls == [("load", "domcontentloaded"), ("selector", "#tab", "attached")]
+
+    def test_returns_none_when_element_never_reappears(self) -> None:
+        from expense_tracker.enrichment.target import _requery_after_captcha
+
+        assert _requery_after_captcha(self._Page(fail=True), "#tab") is None

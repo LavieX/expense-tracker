@@ -190,9 +190,7 @@ class TestHappyPath:
         assert (target / "output").is_dir()
         assert (target / "enrichment-cache").is_dir()
 
-    def test_full_pipeline_january(
-        self, runner: CliRunner, integration_project: Path
-    ) -> None:
+    def test_full_pipeline_january(self, runner: CliRunner, integration_project: Path) -> None:
         """Process January 2026: all three banks parsed, categories applied,
         transfers detected, output CSV written with correct schema."""
         result = runner.invoke(
@@ -407,9 +405,7 @@ class TestHappyPath:
         assert "[learned_rules]" in rules_text
         for merchant in corrections_applied:
             # The merchant pattern should appear in the learned rules section
-            assert merchant in rules_text, (
-                f"Expected merchant '{merchant}' in rules.toml"
-            )
+            assert merchant in rules_text, f"Expected merchant '{merchant}' in rules.toml"
 
         # Step 4: Re-process January -- learned rules should now apply
         reprocess_result = runner.invoke(
@@ -446,9 +442,7 @@ class TestHappyPath:
         )
         assert result.exit_code == 0, result.output
 
-        _, rows = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows = _read_output_csv(integration_project / "output" / "2026-01.csv")
 
         # Count by institution
         by_inst: dict[str, int] = {}
@@ -465,9 +459,7 @@ class TestHappyPath:
         # Total
         assert len(rows) == 8
 
-    def test_output_csv_sort_order(
-        self, runner: CliRunner, integration_project: Path
-    ) -> None:
+    def test_output_csv_sort_order(self, runner: CliRunner, integration_project: Path) -> None:
         """Output CSV is sorted by date, then institution, then amount."""
         runner.invoke(
             cli,
@@ -475,18 +467,14 @@ class TestHappyPath:
             catch_exceptions=False,
         )
 
-        _, rows = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows = _read_output_csv(integration_project / "output" / "2026-01.csv")
 
         # Verify sort: date ascending, then institution ascending, then amount ascending
         prev_key = None
         for row in rows:
             key = (row["date"], row["institution"], Decimal(row["amount"]))
             if prev_key is not None:
-                assert key >= prev_key, (
-                    f"Sort order violated: {prev_key} should come before {key}"
-                )
+                assert key >= prev_key, f"Sort order violated: {prev_key} should come before {key}"
             prev_key = key
 
 
@@ -510,15 +498,9 @@ class TestLLMFallback:
 
         # Modify config to enable LLM
         config_text = (project / "config.toml").read_text(encoding="utf-8")
-        config_text = config_text.replace(
-            'provider = "none"', 'provider = "anthropic"'
-        )
-        config_text = config_text.replace(
-            'model = ""', 'model = "claude-sonnet-4-20250514"'
-        )
-        config_text = config_text.replace(
-            'api_key_env = ""', 'api_key_env = "TEST_ANTHROPIC_KEY"'
-        )
+        config_text = config_text.replace('provider = "none"', 'provider = "anthropic"')
+        config_text = config_text.replace('model = ""', 'model = "claude-sonnet-4-20250514"')
+        config_text = config_text.replace('api_key_env = ""', 'api_key_env = "TEST_ANTHROPIC_KEY"')
         (project / "config.toml").write_text(config_text, encoding="utf-8")
 
         # Build mock LLM response for uncategorized merchants.
@@ -540,16 +522,12 @@ class TestLLMFallback:
         mock_response = httpx.Response(
             status_code=200,
             json=_make_anthropic_response(llm_suggestions),
-            request=httpx.Request(
-                "POST", "https://api.anthropic.com/v1/messages"
-            ),
+            request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
         )
 
         with (
             patch.dict(os.environ, {"TEST_ANTHROPIC_KEY": "sk-ant-test-key"}),
-            patch(
-                "httpx.post", return_value=mock_response
-            ) as mock_post,
+            patch("httpx.post", return_value=mock_response) as mock_post,
         ):
             result = runner.invoke(
                 cli,
@@ -592,31 +570,21 @@ class TestLLMFallback:
 
         # Enable LLM in config
         config_text = (project / "config.toml").read_text(encoding="utf-8")
-        config_text = config_text.replace(
-            'provider = "none"', 'provider = "anthropic"'
-        )
-        config_text = config_text.replace(
-            'model = ""', 'model = "claude-sonnet-4-20250514"'
-        )
-        config_text = config_text.replace(
-            'api_key_env = ""', 'api_key_env = "TEST_ANTHROPIC_KEY"'
-        )
+        config_text = config_text.replace('provider = "none"', 'provider = "anthropic"')
+        config_text = config_text.replace('model = ""', 'model = "claude-sonnet-4-20250514"')
+        config_text = config_text.replace('api_key_env = ""', 'api_key_env = "TEST_ANTHROPIC_KEY"')
         (project / "config.toml").write_text(config_text, encoding="utf-8")
 
         # Mock LLM to return a 500 error
         mock_response = httpx.Response(
             status_code=500,
             text="Internal Server Error",
-            request=httpx.Request(
-                "POST", "https://api.anthropic.com/v1/messages"
-            ),
+            request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
         )
 
         with (
             patch.dict(os.environ, {"TEST_ANTHROPIC_KEY": "sk-ant-test-key"}),
-            patch(
-                "httpx.post", return_value=mock_response
-            ),
+            patch("httpx.post", return_value=mock_response),
         ):
             result = runner.invoke(
                 cli,
@@ -636,9 +604,7 @@ class TestLLMFallback:
 
         # Rule-matched transactions should still be categorized
         rule_matched = [
-            r
-            for r in rows
-            if r["merchant"] in ("WHOLEFDS LMT #10554", "CHIPOTLE MEXICAN GRIL")
+            r for r in rows if r["merchant"] in ("WHOLEFDS LMT #10554", "CHIPOTLE MEXICAN GRIL")
         ]
         for r in rule_matched:
             assert r["category"] != "Uncategorized"
@@ -737,9 +703,7 @@ class TestPartialFailure:
             "02/02/2026,02/03/2026,STORE S,Groceries,Sale,-190.00,\n"
         )
         chase_dir = project / "input" / "chase"
-        (chase_dir / "Activity2026.csv").write_text(
-            chase_csv_with_bad_row, encoding="utf-8"
-        )
+        (chase_dir / "Activity2026.csv").write_text(chase_csv_with_bad_row, encoding="utf-8")
 
         result = runner.invoke(
             cli,
@@ -779,9 +743,7 @@ class TestEnrichmentCache:
             catch_exceptions=False,
         )
 
-        _, rows_before = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows_before = _read_output_csv(integration_project / "output" / "2026-01.csv")
 
         # Find the TARGET transaction (we know it is in January)
         target_row = None
@@ -813,9 +775,7 @@ class TestEnrichmentCache:
             ]
         }
         cache_dir = integration_project / "enrichment-cache"
-        (cache_dir / f"{txn_id}.json").write_text(
-            json.dumps(enrichment_data), encoding="utf-8"
-        )
+        (cache_dir / f"{txn_id}.json").write_text(json.dumps(enrichment_data), encoding="utf-8")
 
         # Re-process with enrichment data
         result = runner.invoke(
@@ -825,9 +785,7 @@ class TestEnrichmentCache:
         )
         assert result.exit_code == 0, result.output
 
-        _, rows_after = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows_after = _read_output_csv(integration_project / "output" / "2026-01.csv")
 
         # Should have 1 more row (original replaced by 2 splits)
         assert len(rows_after) == len(rows_before) + 1
@@ -854,9 +812,7 @@ class TestEnrichmentCache:
         assert abs(split_total - original_amount) <= Decimal("0.01")
 
         # Verify the original TARGET transaction is no longer in the output
-        original_in_output = [
-            r for r in rows_after if r["transaction_id"] == txn_id
-        ]
+        original_in_output = [r for r in rows_after if r["transaction_id"] == txn_id]
         assert len(original_in_output) == 0
 
         # Verify enrichment is mentioned in the summary
@@ -871,9 +827,7 @@ class TestEnrichmentCache:
 class TestIdempotency:
     """Processing the same month twice produces identical output."""
 
-    def test_process_twice_same_output(
-        self, runner: CliRunner, integration_project: Path
-    ) -> None:
+    def test_process_twice_same_output(self, runner: CliRunner, integration_project: Path) -> None:
         """Running process for the same month twice produces bit-for-bit
         identical CSV output."""
         # First run
@@ -909,18 +863,14 @@ class TestIdempotency:
             ["process", "--month", "2026-01", "--no-llm"],
             catch_exceptions=False,
         )
-        _, rows1 = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows1 = _read_output_csv(integration_project / "output" / "2026-01.csv")
 
         runner.invoke(
             cli,
             ["process", "--month", "2026-01", "--no-llm"],
             catch_exceptions=False,
         )
-        _, rows2 = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows2 = _read_output_csv(integration_project / "output" / "2026-01.csv")
 
         assert len(rows1) == len(rows2)
 
@@ -933,9 +883,7 @@ class TestIdempotency:
             ["process", "--month", "2026-01", "--no-llm"],
             catch_exceptions=False,
         )
-        _, rows1 = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows1 = _read_output_csv(integration_project / "output" / "2026-01.csv")
         ids1 = [r["transaction_id"] for r in rows1]
 
         runner.invoke(
@@ -943,9 +891,7 @@ class TestIdempotency:
             ["process", "--month", "2026-01", "--no-llm"],
             catch_exceptions=False,
         )
-        _, rows2 = _read_output_csv(
-            integration_project / "output" / "2026-01.csv"
-        )
+        _, rows2 = _read_output_csv(integration_project / "output" / "2026-01.csv")
         ids2 = [r["transaction_id"] for r in rows2]
 
         assert ids1 == ids2

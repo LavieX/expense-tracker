@@ -123,9 +123,7 @@ def get_provider(name: str) -> type:
     """
     if name not in _PROVIDERS:
         available = ", ".join(sorted(_PROVIDERS)) or "(none)"
-        raise KeyError(
-            f"Unknown enrichment provider {name!r}. Available: {available}"
-        )
+        raise KeyError(f"Unknown enrichment provider {name!r}. Available: {available}")
     return _PROVIDERS[name]
 
 

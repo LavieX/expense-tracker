@@ -11,7 +11,6 @@ from expense_tracker.config import (
 )
 from expense_tracker.models import AccountConfig, AppConfig, MerchantRule
 
-
 # ---------------------------------------------------------------------------
 # load_config
 # ---------------------------------------------------------------------------
@@ -128,7 +127,7 @@ class TestLoadCategories:
         categories = load_categories(tmp_path)
 
         assert isinstance(categories, list)
-        assert len(categories) == 18
+        assert len(categories) == 20
 
     def test_category_structure(self, tmp_path: Path):
         """Each category dict has 'name' and 'subcategories' keys."""
@@ -151,14 +150,14 @@ class TestLoadCategories:
         assert "Food & Dining" in by_name
         food = by_name["Food & Dining"]
         assert "Groceries" in food["subcategories"]
-        assert "Restaurant" in food["subcategories"]
+        assert "Restaurants" in food["subcategories"]
         assert "Fast Food" in food["subcategories"]
 
         assert "Insurance" in by_name
         assert by_name["Insurance"]["subcategories"] == []
 
         assert "Miscellaneous" in by_name
-        assert by_name["Miscellaneous"]["subcategories"] == []
+        assert "Transfers" in by_name["Miscellaneous"]["subcategories"]
 
     def test_custom_categories(self, tmp_path: Path):
         """A hand-crafted categories.toml loads correctly."""
@@ -418,20 +417,29 @@ class TestSaveLearnedRules:
 
         learned = [
             MerchantRule(
-                pattern="STARBUCKS", category="Food & Dining", subcategory="Coffee", source="learned"
+                pattern="STARBUCKS",
+                category="Food & Dining",
+                subcategory="Coffee",
+                source="learned",
             ),
             MerchantRule(
-                pattern="NETFLIX", category="Entertainment", subcategory="Subscriptions", source="learned"
+                pattern="NETFLIX",
+                category="Entertainment",
+                subcategory="Subscriptions",
+                source="learned",
             ),
             MerchantRule(
-                pattern="SHELL OIL", category="Transportation", subcategory="Gas/Fuel", source="learned"
+                pattern="SHELL OIL",
+                category="Transportation",
+                subcategory="Gas/Fuel",
+                source="learned",
             ),
         ]
         save_learned_rules(tmp_path, learned)
         loaded = load_rules(tmp_path)
 
         assert len(loaded) == 3
-        for original, reloaded in zip(learned, loaded):
+        for original, reloaded in zip(learned, loaded, strict=True):
             assert reloaded.pattern == original.pattern
             assert reloaded.category == original.category
             assert reloaded.subcategory == original.subcategory
@@ -452,10 +460,16 @@ class TestSaveLearnedRules:
 
         new_learned = [
             MerchantRule(
-                pattern="STARBUCKS", category="Food & Dining", subcategory="Coffee", source="learned"
+                pattern="STARBUCKS",
+                category="Food & Dining",
+                subcategory="Coffee",
+                source="learned",
             ),
             MerchantRule(
-                pattern="NETFLIX", category="Entertainment", subcategory="Subscriptions", source="learned"
+                pattern="NETFLIX",
+                category="Entertainment",
+                subcategory="Subscriptions",
+                source="learned",
             ),
         ]
         save_learned_rules(tmp_path, new_learned)

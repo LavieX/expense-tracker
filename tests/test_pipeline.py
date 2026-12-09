@@ -11,13 +11,13 @@ from pathlib import Path
 
 import pytest
 
+from expense_tracker.categorizer import match_rules
 from expense_tracker.config import load_categories, load_config, load_rules
 from expense_tracker.models import (
     AccountConfig,
     AppConfig,
     MerchantRule,
     PipelineResult,
-    StageResult,
     Transaction,
     generate_transaction_id,
 )
@@ -28,7 +28,6 @@ from expense_tracker.pipeline import (
     _discover_csv_files,
     _enrich,
     _filter_month,
-    _match_rules,
     _parse_stage,
     run,
 )
@@ -728,9 +727,7 @@ class TestEnrich:
         cache_dir.mkdir()
 
         txn = _make_txn()
-        (cache_dir / f"{txn.transaction_id}.json").write_text(
-            "not valid json", encoding="utf-8"
-        )
+        (cache_dir / f"{txn.transaction_id}.json").write_text("not valid json", encoding="utf-8")
 
         result = _enrich([txn], tmp_path, enrich_config)
         assert len(result.transactions) == 1
@@ -791,9 +788,7 @@ class TestCategorize:
     def test_rule_matching_basic(self):
         """A matching rule assigns category and subcategory."""
         rules = [
-            MerchantRule(
-                pattern="KING SOOPERS", category="Food & Dining", subcategory="Groceries"
-            ),
+            MerchantRule(pattern="KING SOOPERS", category="Food & Dining", subcategory="Groceries"),
         ]
         txn = _make_txn(merchant="KING SOOPERS #123")
         _categorize([txn], rules)
@@ -840,9 +835,9 @@ class TestCategorize:
         assert txn.category == "Uncategorized"
 
     def test_match_rules_returns_none_on_no_match(self):
-        """_match_rules returns None when no rule matches."""
+        """match_rules (used by _categorize) returns None when no rule matches."""
         rules = [MerchantRule(pattern="CHIPOTLE", category="Food & Dining")]
-        assert _match_rules("KING SOOPERS", rules) is None
+        assert match_rules("KING SOOPERS", rules) is None
 
     def test_match_rules_tie_breaks_by_order(self):
         """When patterns are the same length, first (user rule) wins."""
@@ -850,19 +845,15 @@ class TestCategorize:
             MerchantRule(pattern="STORE", category="Shopping", source="user"),
             MerchantRule(pattern="STORE", category="Misc", source="learned"),
         ]
-        match = _match_rules("STORE XYZ", rules)
+        match = match_rules("STORE XYZ", rules)
         assert match is not None
         assert match.category == "Shopping"
 
     def test_categorize_multiple_transactions(self):
         """Categorize handles a mix of matched and unmatched transactions."""
         rules = [
-            MerchantRule(
-                pattern="WHOLEFDS", category="Food & Dining", subcategory="Groceries"
-            ),
-            MerchantRule(
-                pattern="SHELL OIL", category="Transportation", subcategory="Gas/Fuel"
-            ),
+            MerchantRule(pattern="WHOLEFDS", category="Food & Dining", subcategory="Groceries"),
+            MerchantRule(pattern="SHELL OIL", category="Transportation", subcategory="Gas/Fuel"),
         ]
         txns = [
             _make_txn(merchant="WHOLEFDS LMT #10554", row_ordinal=0),
@@ -948,18 +939,14 @@ class TestPipelineRun:
         # Should have at least 2 transfer pairs (4 transactions)
         assert len(transfers) >= 2
 
-    def test_pipeline_deduplication_with_overlapping_files(
-        self, pipeline_project_dir: Path
-    ):
+    def test_pipeline_deduplication_with_overlapping_files(self, pipeline_project_dir: Path):
         """When the same CSV is copied twice, duplicates are removed."""
         config = load_config(pipeline_project_dir)
         categories = load_categories(pipeline_project_dir)
         rules = load_rules(pipeline_project_dir)
 
         # First run without duplicates to get baseline count
-        result_single = run(
-            "2026-01", config, categories, rules, pipeline_project_dir
-        )
+        result_single = run("2026-01", config, categories, rules, pipeline_project_dir)
 
         # Copy the Capital One CSV to create duplicates
         cap1_dir = pipeline_project_dir / "input" / "capital-one"
@@ -1021,18 +1008,12 @@ class TestPipelineRun:
         assert len(result_post.transactions) == len(result_pre.transactions) + 1
 
         # Verify split transactions exist
-        splits = [
-            t
-            for t in result_post.transactions
-            if t.split_from == target_txn.transaction_id
-        ]
+        splits = [t for t in result_post.transactions if t.split_from == target_txn.transaction_id]
         assert len(splits) == 2
         assert splits[0].transaction_id == f"{target_txn.transaction_id}-1"
         assert splits[1].transaction_id == f"{target_txn.transaction_id}-2"
 
-    def test_pipeline_accumulates_warnings_and_errors(
-        self, pipeline_project_dir: Path
-    ):
+    def test_pipeline_accumulates_warnings_and_errors(self, pipeline_project_dir: Path):
         """Pipeline collects warnings and errors into the result."""
         config = load_config(pipeline_project_dir)
         categories = load_categories(pipeline_project_dir)
@@ -1077,3 +1058,43 @@ class TestPipelineRun:
         assert len(result.transactions) > 0
         institutions = {t.institution for t in result.transactions}
         assert "capital_one" in institutions
+
+
+class TestCategorizeDefersGenericSplits:
+    """Enriched splits with only a generic retailer match go to the LLM tier."""
+
+    def _split(self, description: str) -> Transaction:
+        return Transaction(
+            transaction_id="p1-1",
+            date=date(2026, 10, 5),
+            merchant="Amazon",
+            description=description,
+            amount=Decimal("-20.00"),
+            institution="chase",
+            account="Chase",
+            split_from="p1",
+        )
+
+    def test_generic_only_split_left_uncategorized(self):
+        rules = [MerchantRule(pattern="AMAZON", category="Shopping", source="learned")]
+        txn = self._split("Red Light Therapy Mask")
+        result = _categorize([txn], rules)
+        assert txn.category == "Uncategorized"
+        assert any("Deferred 1 enriched item" in w for w in result.warnings)
+
+    def test_specific_description_rule_still_applies(self):
+        rules = [
+            MerchantRule(pattern="AMAZON", category="Shopping", source="learned"),
+            MerchantRule(pattern="DOG FOOD", category="Pets", subcategory="Food", source="user"),
+        ]
+        txn = self._split("Premium Dog Food 30lb")
+        result = _categorize([txn], rules)
+        assert (txn.category, txn.subcategory) == ("Pets", "Food")
+        assert result.warnings == []
+
+    def test_generic_rule_still_applies_to_unenriched_charge(self):
+        rules = [MerchantRule(pattern="AMAZON", category="Shopping", source="learned")]
+        txn = self._split("AMZN Mktp US")
+        txn.split_from = ""
+        _categorize([txn], rules)
+        assert txn.category == "Shopping"

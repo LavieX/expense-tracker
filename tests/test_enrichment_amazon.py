@@ -685,12 +685,7 @@ class TestParsePrintSummaryItems:
         ]
 
     def test_parses_items_with_single_price_line(self) -> None:
-        text = (
-            "Purchased at Whole Foods Market\n"
-            "PREPARED FOODS Hot Bar\n"
-            "$5.16\n"
-            "Back to top\n"
-        )
+        text = "Purchased at Whole Foods Market\nPREPARED FOODS Hot Bar\n$5.16\nBack to top\n"
         items = _parse_print_summary_items(text)
         assert items == [AmazonLineItem(name="PREPARED FOODS Hot Bar", price=Decimal("5.16"))]
 
@@ -752,17 +747,13 @@ class TestEnrichCLI:
 
     def test_enrich_invalid_month(self, runner: CliRunner) -> None:
         """expense enrich with invalid month format fails."""
-        result = runner.invoke(
-            cli, ["enrich", "--month", "2025-13", "--source", "amazon"]
-        )
+        result = runner.invoke(cli, ["enrich", "--month", "2025-13", "--source", "amazon"])
         assert result.exit_code != 0
         assert "Invalid" in result.output
 
     def test_enrich_invalid_source(self, runner: CliRunner) -> None:
         """expense enrich with unsupported source fails."""
-        result = runner.invoke(
-            cli, ["enrich", "--month", "2025-11", "--source", "walmart"]
-        )
+        result = runner.invoke(cli, ["enrich", "--month", "2025-11", "--source", "walmart"])
         assert result.exit_code != 0
 
     @patch("expense_tracker.enrichment.amazon.AmazonEnrichmentProvider.enrich_multi_account")
@@ -894,9 +885,7 @@ class TestEnrichCLI:
         assert "browser crash" in result.output
 
     @patch("expense_tracker.config.load_config")
-    def test_enrich_missing_config(
-        self, mock_load_config: MagicMock, runner: CliRunner
-    ) -> None:
+    def test_enrich_missing_config(self, mock_load_config: MagicMock, runner: CliRunner) -> None:
         """Missing config.toml shows helpful error."""
         mock_load_config.side_effect = FileNotFoundError("config.toml not found")
 
@@ -1061,9 +1050,7 @@ class TestMultiAccountOrderMerging:
             },
         ]
 
-        matches = match_orders_to_transactions(
-            [primary_order, secondary_order], txns
-        )
+        matches = match_orders_to_transactions([primary_order, secondary_order], txns)
         # Both orders compete for the same transaction -- ambiguous.
         assert len(matches) == 0
 
@@ -1179,8 +1166,7 @@ class TestBackwardCompatibility:
 
         config_toml = tmp_path / "config.toml"
         config_toml.write_text(
-            '[general]\noutput_dir = "output"\n'
-            'enrichment_cache_dir = "enrichment-cache"\n',
+            '[general]\noutput_dir = "output"\nenrichment_cache_dir = "enrichment-cache"\n',
             encoding="utf-8",
         )
         config = load_config(tmp_path)

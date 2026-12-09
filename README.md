@@ -6,9 +6,21 @@ A Python CLI tool for multi-account household expense tracking and categorizatio
 
 - **Multi-bank CSV parsing** — Imports and normalizes transaction exports from Chase, Capital One, and Elevations Credit Union
 - **Deduplication** — Detects and removes duplicate transactions across accounts and import runs
-- **Two-tier categorization** — Cached merchant-to-category mappings for speed, with LLM fallback for unknown merchants
-- **Correction-based learning** — Manual corrections feed back into the merchant cache so the same merchant is categorized correctly next time
-- **Monthly reporting** — Exports categorized transactions as CSV for downstream use
+- **Item-level enrichment** — Splits Amazon, Target, and Venmo charges into their line items (scraped order history) so a $214 Amazon charge becomes groceries, kids' clothes, and pet food
+- **AI-primary categorization** — Merchant/product rules (`rules.toml`) run first; Claude categorizes the long tail, constrained to the `categories.toml` taxonomy
+- **Correction-based learning** — `expense learn` turns your corrections into rules so the same merchant is categorized correctly next time
+- **Recurring detection** — Flags subscriptions and bills from history
+- **Monthly reporting** — Exports categorized CSVs and upserts each month into Google Sheets for pivot-table analysis
+
+## Monthly Workflow
+
+1. Download each bank's CSV export by hand into `input/<account>/`. (Banks'
+   bot detection defeats scripted download, so `expense download` isn't used.)
+2. In Claude Code, say **"new files are ready"** — the `monthly-close` skill
+   runs the rest with confirmation gates:
+   `expense enrich` → `expense process` → review → `expense learn` → `expense push`.
+
+The design document is [`docs/architecture.md`](docs/architecture.md).
 
 ## Setup
 
@@ -27,16 +39,17 @@ pip install -e ".[dev]"
 
 ```bash
 expense --help
+expense process --month 2026-10 --verbose     # categorize a month -> output/2026-10.csv
+expense learn --original output/2026-10.csv --corrected output/2026-10-corrected.csv
+expense push --month 2026-10                  # upsert one month into Google Sheets
+expense update --month 2026-10 --row 42 --category "Personal Care" --subcategory Cosmetics
 ```
 
 ## Development
 
 ```bash
-# Run tests
-pytest
-
-# Run linter
-ruff check src/ tests/
+make test    # pytest
+make lint    # ruff check + ruff format --check (ruff is pinned in pyproject.toml)
 ```
 
 ## License

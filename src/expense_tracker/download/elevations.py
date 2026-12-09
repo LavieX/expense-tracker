@@ -44,16 +44,21 @@ def _is_dashboard(text: str) -> bool:
 
 async def download_elevations(
     month: str,
-    root: Path = Path.cwd(),
+    root: Path | None = None,
     auth_dir: Path = DEFAULT_AUTH_DIR,
     headless: bool = False,
     account_id: str = DEFAULT_ACCOUNT_ID,
 ) -> Path | None:
+    root = Path.cwd() if root is None else root
     username, password = get_credentials(entry_title=PASS_ENTRY)
 
     year, mon = month.split("-")
     start = date(int(year), int(mon), 1)
-    end = date(int(year), int(mon) + 1, 1) - timedelta(days=1) if int(mon) < 12 else date(int(year), 12, 31)
+    end = (
+        date(int(year), int(mon) + 1, 1) - timedelta(days=1)
+        if int(mon) < 12
+        else date(int(year), 12, 31)
+    )
 
     async with async_playwright() as pw:
         context = await launch_persistent(pw, BANK, auth_dir, headless=headless)
@@ -65,19 +70,22 @@ async def download_elevations(
         await asyncio.sleep(5)
 
         text = ""
-        for i in range(10):
+        for _i in range(10):
             await asyncio.sleep(2)
             try:
                 text = await page.evaluate("document.body.innerText.substring(0, 500)")
                 if _is_dashboard(text):
                     print("  Already logged in!")
                     break
-            except:
+            except Exception:
                 pass
 
         if not _is_dashboard(text):
             if headless:
-                print("  Elevations requires interactive login (Turnstile). Re-run without --headless.")
+                print(
+                    "  Elevations requires interactive login (Turnstile). "
+                    "Re-run without --headless."
+                )
                 await context.close()
                 return None
 
@@ -106,20 +114,20 @@ async def download_elevations(
                         await page.click("#btn_submitCredentials", force=True)
                         print("  Clicked Log In.")
                         break
-                except:
+                except Exception:
                     pass
                 await asyncio.sleep(2)
             else:
                 print("  Log In button stayed disabled. Click it manually.")
 
-            for i in range(MFA_TIMEOUT // 3):
+            for _i in range(MFA_TIMEOUT // 3):
                 await asyncio.sleep(3)
                 try:
                     text = await page.evaluate("document.body.innerText.substring(0, 1000)")
                     if _is_dashboard(text):
                         print("  Dashboard loaded!")
                         break
-                except:
+                except Exception:
                     pass
             else:
                 print("  Login timed out.")
@@ -138,10 +146,10 @@ async def download_elevations(
         await page.goto(ACCOUNTS_URL, wait_until="domcontentloaded", timeout=30_000)
         await asyncio.sleep(3)
 
-        csrf = await page.evaluate('''() => {
+        csrf = await page.evaluate("""() => {
             const el = document.querySelector('input[name="__RequestVerificationToken"]');
             return el ? el.value : null;
-        }''')
+        }""")
 
         if not csrf:
             print("  ✗ Could not get CSRF token — session may have expired.")
@@ -150,7 +158,8 @@ async def download_elevations(
 
         # Download via API
         print("  Downloading via API...")
-        csv_result = await page.evaluate('''async (params) => {
+        csv_result = await page.evaluate(
+            """async (params) => {
             const formData = new FormData();
             formData.append('__RequestVerificationToken', params.csrf);
             formData.append('Parameters.TransactionCategoryId', '');
@@ -173,18 +182,24 @@ async def download_elevations(
             });
             if (!resp.ok) return {error: resp.status, text: (await resp.text()).substring(0, 500)};
             return {ok: true, text: await resp.text()};
-        }''', {
-            "url": EXPORT_URL,
-            "csrf": csrf,
-            "format": FORMAT_CSV,
-            "startDate": start.isoformat(),
-            "endDate": end.isoformat(),
-            "accountId": account_id,
-        })
+        }""",
+            {
+                "url": EXPORT_URL,
+                "csrf": csrf,
+                "format": FORMAT_CSV,
+                "startDate": start.isoformat(),
+                "endDate": end.isoformat(),
+                "accountId": account_id,
+            },
+        )
 
         dest = download_dir(BANK, root)
 
-        if isinstance(csv_result, dict) and csv_result.get("ok") and len(csv_result.get("text", "")) > 20:
+        if (
+            isinstance(csv_result, dict)
+            and csv_result.get("ok")
+            and len(csv_result.get("text", "")) > 20
+        ):
             out = dest / f"elevations_{month}.csv"
             out.write_text(csv_result["text"], encoding="utf-8")
             lines = csv_result["text"].strip().count("\n")

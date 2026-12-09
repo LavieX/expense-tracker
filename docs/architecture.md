@@ -1,6 +1,7 @@
 # Expense Tracker v3 — Architecture
 
-*Last updated: 2026-07 — rewritten to match the implemented system. The
+*Last updated: 2026-11 (taxonomy enforcement, manual-download workflow);
+full rewrite 2026-07 to match the implemented system. The
 original MVP design (and its review changelog) is preserved in git history;
 ADRs below note where the implementation superseded the original decisions.*
 
@@ -9,8 +10,10 @@ ADRs below note where the implementation superseded the original decisions.*
 Expense Tracker v3 is a Python CLI that transforms raw bank CSV exports into a
 categorized monthly expense report, pushes results to Google Sheets, and
 learns from user corrections. Around the core pipeline sit three automation
-layers: bank CSV download (Playwright), retailer/Venmo enrichment (Playwright
-scrapers writing a local cache), and Google Sheets sync.
+layers: retailer/Venmo enrichment (Playwright scrapers writing a local
+cache), Google Sheets sync, and an agent-run monthly close. Bank CSVs are
+downloaded **by hand** — scripted download (`download/`) never got past the
+banks' bot detection and is unused (see ADR-10).
 
 The codebase has grown past the original ~1,500-line MVP target to roughly
 9,300 lines — the bulk of the growth is browser automation
@@ -21,7 +24,7 @@ small and follow the original design principles.
 ### High-Level Data Flow
 
 ```
-Bank websites ──(expense download: Playwright)──> input/<account>/*.csv
+Bank websites ──(manual export by the user)──> input/<account>/*.csv
                                                         |
                                                         v
                                             [ 1. parse ]  per-bank parser -> Transaction
@@ -85,6 +88,7 @@ src/expense_tracker/                 (~9,300 lines total)
     models.py              # Dataclasses + transaction ID hashing (~285)
     config.py              # TOML load/save, init scaffolding (~460)
     categorizer.py         # Rule matching, AI categorize driver, learn workflow (~420)
+    taxonomy.py            # Validates names against categories.toml (~80)
     llm.py                 # ClaudeCodeAdapter / AnthropicAdapter / NullAdapter (~320)
     recurring.py           # Recurring-merchant auto-detection (~140)
     export.py              # Monthly CSV writer + stdout summary (~240)
@@ -100,7 +104,7 @@ src/expense_tracker/                 (~9,300 lines total)
         amazon.py          # Amazon order history scraper, multi-account (~980)
         target.py          # Target.com order history scraper (~2,650)
         venmo.py           # Venmo statement/feed scraper (~540)
-    download/
+    download/              # UNUSED — bank bot detection defeats it; kept for reference
         __init__.py        # Package docs: session persistence strategy
         base.py            # Shared helpers: Proton Pass (pass-cli) credential lookup, auth dirs
         chase.py           # Chase CSV downloader (Playwright)
@@ -112,7 +116,8 @@ src/expense_tracker/                 (~9,300 lines total)
 
 - **`models.py` has zero internal imports.** Everything depends on it; it
   depends on nothing.
-- `config.py`, parsers, and `categorizer.py` depend only on `models.py`.
+- `config.py`, parsers, and `taxonomy.py` depend only on `models.py`;
+  `categorizer.py` depends on `models.py` + `taxonomy.py`.
 - `pipeline.py` imports parsers, models, and recurring. It deliberately does
   **not** import `llm.py` — the LLM tier is driven by the CLI layer (see
   Section 8).
@@ -431,8 +436,12 @@ expense process  --month YYYY-MM [--no-llm] [--verbose] [--debug]
 expense learn    --original PATH --corrected PATH [--verbose]
 expense enrich   --month YYYY-MM --source amazon|target|venmo [--headless] [--verbose] [--debug]
 expense push     [--month YYYY-MM | --all] [--verbose]
+expense update   --month YYYY-MM (--transaction-id ID | --row N)...
+                 [--category C] [--subcategory S] [--merchant M] [--description D]
+                 [--source S] [--recurring/--no-recurring] [--dry-run]
+                 [--local-only | --sheet-only] [--verbose]
 expense download --month YYYY-MM [--source chase|capital-one|elevations|all]
-                 [--auth BANK] [--headless]
+                 [--auth BANK] [--headless]          # unused, see ADR-10
 expense init     [--dir PATH]
 ```
 
@@ -449,7 +458,9 @@ The primary command:
 5. `export(...)` + `print_summary(...)`.
 
 Month validation is strict (`YYYY-MM`, 01–12). Errors print to stderr with
-exit code 1; LLM failures degrade to warnings.
+exit code 1; LLM failures degrade to warnings. Rules naming a category or
+subcategory outside `categories.toml` are reported as warnings (see
+Section 8, "Taxonomy Enforcement").
 
 ### `expense learn`
 
@@ -460,9 +471,20 @@ indexed by `transaction_id`. For every changed category/subcategory:
 - Learned rule exists for the exact merchant pattern → update in place
 - Otherwise → append new learned rule
 
-Writes only the `[learned_rules]` section of `rules.toml`; everything above
-it (comments, `[exclude]`, `[user_rules]`) is preserved verbatim. Prints
-added/updated/skipped counts.
+Corrections whose category/subcategory is not in `categories.toml` are
+rejected and listed instead of becoming rules. Writes only the
+`[learned_rules]` section of `rules.toml`; everything above it (comments,
+`[exclude]`, `[user_rules]`) is preserved verbatim. Prints
+added/updated/skipped/rejected counts.
+
+### `expense update`
+
+Patches individual rows in place — in Google Sheets and the local
+`output/YYYY-MM.csv` (or one of them with `--sheet-only`/`--local-only`) —
+without reprocessing the month. Rows are selected by transaction ID or
+sheet row number; only passed fields change (`transaction_id`, `date`,
+`month`, `amount` are never patchable). Category/subcategory values are
+validated against the taxonomy; `--dry-run` previews.
 
 ### `expense enrich`
 
@@ -483,7 +505,10 @@ Pushes processed data to Google Sheets (service account auth):
 
 - `--month YYYY-MM`: **upsert** — reads the sheet, drops rows whose `month`
   column matches, appends fresh rows, re-sorts by date, rewrites. Other
-  months untouched.
+  months untouched. Month matching tolerates Sheets' date rendering of
+  `USER_ENTERED` months (`2025-1` ≡ `2025-01`); before 2026-11 an exact
+  string compare missed those rows and re-pushing an older month
+  duplicated it (exp-bto).
 - `--all` (or no flag): clears the sheet and rewrites every month CSV found
   in `output/` (files matching `YYYY-MM.csv` only).
 
@@ -491,7 +516,9 @@ Pushes processed data to Google Sheets (service account auth):
 
 Per-bank Playwright downloaders writing into each account's `input_dir`.
 `--auth BANK` runs an interactive login-only pass to (re)save the session
-without downloading.
+without downloading. **Not used in practice** — see ADR-10. The user
+exports CSVs manually and starts the agent-run close by saying "new files
+are ready" (`.claude/skills/monthly-close/SKILL.md`).
 
 ### `expense init`
 
@@ -543,10 +570,16 @@ input_dir = "input/chase"
 
 ### categories.toml
 
-18 top-level categories, each with a `subcategories` list (possibly empty):
+20 top-level categories, each with a `subcategories` list (possibly empty):
 Housing, Utilities, Food & Dining, Transportation, Kids, Health & Fitness,
 Healthcare, Entertainment, Shopping, Home & Garden, Personal Care, Pets,
-Gifts & Charity, Travel, Education, Insurance, Business, Miscellaneous.
+Gifts & Charity, Travel, Education, Insurance, Business, Taxes, Income,
+Miscellaneous. Taxes, Income, and Miscellaneous (transfers, fees, cash)
+are outside "core spend" in reports.
+
+This file is the **single source of truth** for valid names. `expense
+init` writes a byte-identical copy (`config._DEFAULT_CATEGORIES_TOML`;
+a test enforces the match).
 
 ### rules.toml
 
@@ -620,12 +653,32 @@ JSON array of `{id, category, subcategory}`.
 
 ### Learn Workflow
 
-`categorizer.learn(original_path, corrected_path, rules) -> LearnResult`.
+`categorizer.learn(original_path, corrected_path, rules, categories=None) -> LearnResult`.
 Rule patterns are the transaction's `merchant` value **verbatim** — parsers
 own normalization, so cross-bank variants of the same merchant produce
 separate rules (longest-match-wins tolerates this).
 
 ---
+
+### Taxonomy Enforcement
+
+Added 2026-11 after an audit found 140 of ~900 rules naming categories that
+didn't exist (`Transportation:Gas` vs `Gas/Fuel`, `Travel:Lodging` vs
+`Hotel/Lodging`, …). Because the LLM *is* constrained to the taxonomy, the
+same spending landed in two buckets depending on which path tagged it.
+`taxonomy.py` now guards every entry point:
+
+| Entry point | Off-taxonomy name → |
+|-------------|---------------------|
+| `rules.toml` | warning in `process` summary; `tests/test_taxonomy.py` fails |
+| LLM suggestion | unknown category → stays Uncategorized; unknown subcategory → blank (both warned) |
+| `expense learn` | correction rejected and listed |
+| `expense update` | command refuses |
+
+A blank subcategory is valid: it marks a *generic* rule (ADR-12). Learned
+rules shadowed by a same-pattern user rule are ignored by validation —
+that shadowing is the supported way to fix a stale learned rule without
+hand-editing `[learned_rules]`.
 
 ## 9. Recurring Detection
 
@@ -733,6 +786,10 @@ aliases, family specifics) that would otherwise require hundreds of rules.
 
 ### ADR-10: Playwright + Persistent Sessions for Bank/Retailer Automation
 
+*Status update 2026-11: the bank half of this never worked reliably — bank
+bot detection won. Bank CSVs are downloaded manually and `download/` is
+unused; the retailer/Venmo enrichment half is in active use.*
+
 Banks and Target employ bot detection (Cloudflare Turnstile, device
 fingerprinting, MFA). Fully headless first-login is not feasible. Decision:
 interactive first run with session state persisted under `.auth/<bank>/`,
@@ -790,6 +847,22 @@ GitHub Actions (`.github/workflows/ci.yml`): Python 3.12, `pip install -e
 ---
 
 ## Changelog
+
+### 2026-11-03 — Taxonomy enforcement, manual downloads, lint-clean CI
+
+- New `taxonomy.py`; rules, LLM output, `learn`, and `update` validated
+  against `categories.toml` (Section 8). Taxonomy gained Taxes, Income,
+  Kids:Books, Personal Care:Skincare, Home & Garden:Household Supplies /
+  Hot Tub, Business:Reimbursable, Miscellaneous:Fees / Cash/ATM / Moving /
+  Shipping; 110 user rules remapped and 27 stale learned rules overridden.
+- `expense init`'s default taxonomy synced to `categories.toml` (it had
+  drifted to an older 18-category version).
+- Sheets month upsert fixed for date-rendered month cells (exp-bto).
+- Bank download documented as manual; monthly close kicks off on "new
+  files are ready".
+- Removed `pipeline._match_rules` (dead duplicate of
+  `categorizer.match_rules`). Ruff pinned, tree lint/format clean, CI
+  checks formatting.
 
 ### 2026-10-07 — Credential lookup switched to Proton Pass
 

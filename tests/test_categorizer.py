@@ -16,10 +16,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
-
 from expense_tracker.categorizer import (
-    LLMAdapter,
     categorize,
     learn,
     match_rules,
@@ -30,7 +27,6 @@ from expense_tracker.models import (
     StageResult,
     Transaction,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -119,7 +115,12 @@ class MockLLMAdapter:
             if key in self.suggestions:
                 cat, subcat = self.suggestions[key]
                 result.append(
-                    {"id": txn.get("id", ""), "merchant": merchant, "category": cat, "subcategory": subcat}
+                    {
+                        "id": txn.get("id", ""),
+                        "merchant": merchant,
+                        "category": cat,
+                        "subcategory": subcat,
+                    }
                 )
         return result
 
@@ -130,6 +131,7 @@ SAMPLE_CATEGORIES = [
     {"name": "Shopping", "subcategories": ["Clothing", "Electronics"]},
     {"name": "Entertainment", "subcategories": ["Subscriptions"]},
     {"name": "Healthcare", "subcategories": ["Pharmacy"]},
+    {"name": "Business", "subcategories": []},
 ]
 
 
@@ -993,3 +995,49 @@ class TestLearn:
         assert result.added == 1
         assert result.rules[0].category == "Food & Dining"
         assert result.rules[0].subcategory == "Groceries"
+
+
+# ===================================================================
+# Taxonomy enforcement on LLM output and learn
+# ===================================================================
+
+
+class TestTaxonomyEnforcement:
+    def test_llm_unknown_category_left_uncategorized(self):
+        txns = [_make_txn("MYSTERY SHOP", transaction_id="m1")]
+        llm = MockLLMAdapter(suggestions={"MYSTERY SHOP": ("Gadgets", "Widgets")})
+        result = categorize(txns, [], SAMPLE_CATEGORIES, llm_adapter=llm)
+        assert result.transactions[0].category == "Uncategorized"
+        assert any("not in categories.toml" in w for w in result.warnings)
+
+    def test_llm_unknown_subcategory_dropped(self):
+        txns = [_make_txn("SHELL OIL", transaction_id="s1")]
+        llm = MockLLMAdapter(suggestions={"SHELL OIL": ("Transportation", "Gas")})
+        result = categorize(txns, [], SAMPLE_CATEGORIES, llm_adapter=llm)
+        assert result.transactions[0].category == "Transportation"
+        assert result.transactions[0].subcategory == ""
+        assert any("dropped 1 subcategory" in w for w in result.warnings)
+
+    def test_learn_rejects_off_taxonomy_corrections(self, tmp_path):
+        header = "transaction_id,merchant,category,subcategory\n"
+        original = tmp_path / "orig.csv"
+        corrected = tmp_path / "corr.csv"
+        original.write_text(header + "a,SHELL OIL,Uncategorized,\nb,BLUE BOTTLE,Uncategorized,\n")
+        corrected.write_text(
+            header + "a,SHELL OIL,Transportation,Gas\nb,BLUE BOTTLE,Food & Dining,Coffee\n"
+        )
+        result = learn(original, corrected, [], categories=SAMPLE_CATEGORIES)
+        assert result.added == 1
+        assert [r.pattern for r in result.rules] == ["BLUE BOTTLE"]
+        assert len(result.invalid) == 1
+        assert "SHELL OIL" in result.invalid[0]
+
+    def test_learn_without_categories_is_unvalidated(self, tmp_path):
+        header = "transaction_id,merchant,category,subcategory\n"
+        original = tmp_path / "orig.csv"
+        corrected = tmp_path / "corr.csv"
+        original.write_text(header + "a,SHELL OIL,Uncategorized,\n")
+        corrected.write_text(header + "a,SHELL OIL,Transportation,Gas\n")
+        result = learn(original, corrected, [])
+        assert result.added == 1
+        assert result.invalid == []

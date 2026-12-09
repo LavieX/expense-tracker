@@ -31,7 +31,13 @@ DASHBOARD_URL = "https://myaccounts.capitalone.com/accountSummary"
 # Known account ID (URL-encoded).  Extracted from the user's curl.
 DEFAULT_ACCOUNT_ID = "9iDGj77W%252FysHNCWw8cgl5ZIKWwmkKpPFTQxyK49gGDo%253D"
 
-DASHBOARD_KW = ["account summary", "current balance", "available credit", "payment due", "recent transactions"]
+DASHBOARD_KW = [
+    "account summary",
+    "current balance",
+    "available credit",
+    "payment due",
+    "recent transactions",
+]
 MFA_TIMEOUT = 180
 
 
@@ -41,15 +47,20 @@ def _is_dashboard(text: str) -> bool:
 
 async def download_capital_one(
     month: str,
-    root: Path = Path.cwd(),
+    root: Path | None = None,
     auth_dir: Path = DEFAULT_AUTH_DIR,
     headless: bool = False,
 ) -> Path | None:
+    root = Path.cwd() if root is None else root
     username, password = get_credentials(entry_title=PASS_ENTRY)
 
     year, mon = month.split("-")
     start = date(int(year), int(mon), 1)
-    end = date(int(year), int(mon) + 1, 1) - timedelta(days=1) if int(mon) < 12 else date(int(year), 12, 31)
+    end = (
+        date(int(year), int(mon) + 1, 1) - timedelta(days=1)
+        if int(mon) < 12
+        else date(int(year), 12, 31)
+    )
 
     async with async_playwright() as pw:
         context = await launch_persistent(pw, BANK, auth_dir, headless=headless)
@@ -61,14 +72,14 @@ async def download_capital_one(
         await asyncio.sleep(5)
 
         text = ""
-        for i in range(10):
+        for _i in range(10):
             await asyncio.sleep(2)
             try:
                 text = await page.evaluate("document.body.innerText.substring(0, 500)")
                 if _is_dashboard(text):
                     print("  Already logged in!")
                     break
-            except:
+            except Exception:
                 pass
 
         if not _is_dashboard(text):
@@ -100,14 +111,14 @@ async def download_capital_one(
             else:
                 print("  Enter credentials manually...")
 
-            for i in range(MFA_TIMEOUT // 3):
+            for _i in range(MFA_TIMEOUT // 3):
                 await asyncio.sleep(3)
                 try:
                     text = await page.evaluate("document.body.innerText.substring(0, 500)")
                     if _is_dashboard(text):
                         print("  Dashboard loaded!")
                         break
-                except:
+                except Exception:
                     pass
             else:
                 print("  Login timed out.")
@@ -115,14 +126,14 @@ async def download_capital_one(
                 return None
 
         # Extract account ID from page (or use default)
-        account_id = await page.evaluate(r'''() => {
+        account_id = await page.evaluate(r"""() => {
             const links = Array.from(document.querySelectorAll('a[href*="/Card/"]'));
             for (const a of links) {
                 const m = a.href.match(/\/Card\/([^/]+)/);
                 if (m) return m[1];
             }
             return null;
-        }''')
+        }""")
         account_id = account_id or DEFAULT_ACCOUNT_ID
 
         # Download via API
@@ -136,7 +147,8 @@ async def download_capital_one(
         )
 
         print("  Downloading via API...")
-        result = await page.evaluate('''async (url) => {
+        result = await page.evaluate(
+            """async (url) => {
             try {
                 const resp = await fetch(url, {
                     credentials: 'include',
@@ -145,10 +157,14 @@ async def download_capital_one(
                         'x-user-action': 'ease.downloadTransactions',
                     },
                 });
-                if (!resp.ok) return {error: resp.status, text: (await resp.text()).substring(0, 500)};
+                if (!resp.ok) {
+                    return {error: resp.status, text: (await resp.text()).substring(0, 500)};
+                }
                 return {ok: true, text: await resp.text()};
             } catch(e) { return {fetchError: e.message}; }
-        }''', url)
+        }""",
+            url,
+        )
 
         dest = download_dir(BANK, root)
 

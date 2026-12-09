@@ -28,7 +28,8 @@ This is a household in Longmont, Colorado (Boulder County area).
 - Dad plays hockey, family skis
 - Colleen (mom) runs a photography/design business (Home Craft Design)
 - Common local merchants: King Soopers (groceries), Sprouts (groceries),
-  Safeway (groceries), Moe's Broadway Bagel (restaurant), Spruce Airport (coffee shop, NOT an airport),
+  Safeway (groceries), Moe's Broadway Bagel (restaurant),
+  Spruce Airport (coffee shop, NOT an airport),
   Camp Bow Wow (dog daycare), Primrose School (preschool)
 - Venmo payments to "Colleen Tobey" or between family are internal transfers
 - BREEZE THRU is a drive-thru liquor store, not transportation
@@ -51,8 +52,7 @@ class LLMAdapter(Protocol):
         self,
         transactions: list[dict],
         categories: list[dict],
-    ) -> list[dict]:
-        ...
+    ) -> list[dict]: ...
 
 
 def _build_prompt(transactions: list[dict], categories: list[dict]) -> str:
@@ -69,7 +69,9 @@ def _build_prompt(transactions: list[dict], categories: list[dict]) -> str:
 
     txn_lines: list[str] = []
     for txn in transactions:
-        line = f"{txn['id']} | {txn['merchant']} | {txn['description']} | {txn['amount']} | {txn['date']}"
+        line = " | ".join(
+            str(txn[key]) for key in ("id", "merchant", "description", "amount", "date")
+        )
         if txn.get("source"):
             line += f" | source:{txn['source']}"
         txn_lines.append(line)
@@ -85,16 +87,19 @@ def _build_prompt(transactions: list[dict], categories: list[dict]) -> str:
         "## Rules\n"
         "- Categorize based on what was ACTUALLY purchased, not the retailer.\n"
         "  Amazon/Target/Walmart items: read the description (product name).\n"
-        "- Food items (produce, meat, dairy, beverages, snacks) from ANY store = Food & Dining:Groceries\n"
+        "- Food items (produce, meat, dairy, beverages, snacks) from ANY store\n"
+        "  = Food & Dining:Groceries\n"
         "- Children's medicine (Motrin, Tylenol, Pepto) = Healthcare:Pharmacy\n"
-        "- Skin care products (Aquaphor, lotions) for people = Healthcare:Pharmacy or Personal Care\n"
+        "- Skin care products (Aquaphor, lotions) for people\n"
+        "  = Healthcare:Pharmacy or Personal Care\n"
         "- Makeup/cosmetics (Maybelline, e.l.f.) = Personal Care:Cosmetics\n"
         "- Kids' clothing/shoes (Cat & Jack, toddler items) = Kids:Clothing\n"
         "- Flowers from florists = Gifts & Charity:Flowers\n"
         "- Hotels/lodging = Travel:Hotel/Lodging\n"
         "- Sales tax line items: match the category of the other items in the same split\n"
         "- Refunds/returns (positive amounts): use the same category as the original charge\n"
-        "- If a transaction is clearly an internal transfer (Venmo between spouses), use Miscellaneous:Transfers\n"
+        "- If a transaction is clearly an internal transfer (Venmo between spouses),\n"
+        "  use Miscellaneous:Transfers\n"
         "\n"
         "## Category Taxonomy\n"
         f"{taxonomy_text}\n"
@@ -137,23 +142,28 @@ def _parse_response(text: str, expected_count: int = 0) -> list[dict]:
         if not isinstance(item, dict):
             continue
         if "id" in item and "category" in item:
-            validated.append({
-                "id": str(item["id"]),
-                "category": str(item["category"]),
-                "subcategory": str(item.get("subcategory", "")),
-            })
+            validated.append(
+                {
+                    "id": str(item["id"]),
+                    "category": str(item["category"]),
+                    "subcategory": str(item.get("subcategory", "")),
+                }
+            )
         elif "merchant" in item and "category" in item:
-            validated.append({
-                "id": "",
-                "merchant": str(item["merchant"]),
-                "category": str(item["category"]),
-                "subcategory": str(item.get("subcategory", "")),
-            })
+            validated.append(
+                {
+                    "id": "",
+                    "merchant": str(item["merchant"]),
+                    "category": str(item["category"]),
+                    "subcategory": str(item.get("subcategory", "")),
+                }
+            )
 
     if expected_count and len(validated) < expected_count:
         logger.warning(
             "LLM returned %d categorizations for %d transactions",
-            len(validated), expected_count,
+            len(validated),
+            expected_count,
         )
 
     return validated
@@ -188,7 +198,9 @@ class ClaudeCodeAdapter:
             if total_batches > 1:
                 logger.info(
                     "Categorizing batch %d/%d (%d transactions)",
-                    batch_num, total_batches, len(batch),
+                    batch_num,
+                    total_batches,
+                    len(batch),
                 )
 
             results = self._invoke_claude(batch, categories)
@@ -209,9 +221,12 @@ class ClaudeCodeAdapter:
                 [
                     "claude",
                     "--print",  # Output only, no interactive mode
-                    "--model", self.model,
-                    "--max-turns", "3",
-                    "-p", prompt,
+                    "--model",
+                    self.model,
+                    "--max-turns",
+                    "3",
+                    "-p",
+                    prompt,
                 ],
                 capture_output=True,
                 text=True,
@@ -221,7 +236,8 @@ class ClaudeCodeAdapter:
             if result.returncode != 0:
                 logger.warning(
                     "claude CLI returned exit code %d: %s",
-                    result.returncode, result.stderr[:200],
+                    result.returncode,
+                    result.stderr[:200],
                 )
                 return []
 
@@ -274,7 +290,8 @@ class AnthropicAdapter:
         api_key = os.environ.get(self.api_key_env, "")
         if not api_key:
             logger.warning(
-                "LLM API key not found in '%s'", self.api_key_env,
+                "LLM API key not found in '%s'",
+                self.api_key_env,
             )
             return []
 
@@ -305,9 +322,7 @@ class AnthropicAdapter:
             )
             response.raise_for_status()
             body = response.json()
-            text = "\n".join(
-                b["text"] for b in body.get("content", []) if b.get("type") == "text"
-            )
+            text = "\n".join(b["text"] for b in body.get("content", []) if b.get("type") == "text")
             return _parse_response(text, len(transactions))
         except Exception as exc:
             logger.warning("Anthropic API call failed: %s", exc)

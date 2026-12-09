@@ -29,9 +29,7 @@ def _validate_month(month: str) -> str:
     _, mon = month.split("-")
     mon_int = int(mon)
     if mon_int < 1 or mon_int > 12:
-        raise click.BadParameter(
-            f"Invalid month: {month!r}. Month must be between 01 and 12."
-        )
+        raise click.BadParameter(f"Invalid month: {month!r}. Month must be between 01 and 12.")
     return month
 
 
@@ -96,6 +94,10 @@ def process(month: str, no_llm: bool, verbose: bool, debug: bool) -> None:
         click.echo(f"Error loading configuration: {exc}", err=True)
         sys.exit(1)
 
+    from expense_tracker.taxonomy import find_invalid_rules
+
+    rule_problems = find_invalid_rules(rules, categories)
+
     # Select LLM adapter
     from expense_tracker.categorizer import categorize
     from expense_tracker.llm import AnthropicAdapter, ClaudeCodeAdapter, NullAdapter
@@ -118,7 +120,8 @@ def process(month: str, no_llm: bool, verbose: bool, debug: bool) -> None:
         if verbose:
             click.echo("Using LLM: Claude Code (Max subscription)")
 
-    # Run the pipeline (stages 1-5: parse, filter, exclude, dedup, transfers, enrich, rule-categorize)
+    # Run the pipeline (stages 1-6: parse, filter, exclude, dedup, transfers, enrich,
+    # rule-categorize, recurring)
     from expense_tracker.pipeline import run
 
     if verbose:
@@ -136,6 +139,10 @@ def process(month: str, no_llm: bool, verbose: bool, debug: bool) -> None:
     except Exception as exc:
         click.echo(f"Error running pipeline: {exc}", err=True)
         sys.exit(1)
+
+    pipeline_result.warnings.extend(
+        f"Rule outside categories.toml taxonomy: {problem}" for problem in rule_problems
+    )
 
     # Run LLM categorization on remaining uncategorized transactions
     try:
@@ -185,9 +192,10 @@ def learn(original: str, corrected: str, verbose: bool) -> None:
 
     # Load rules
     try:
-        from expense_tracker.config import load_rules, save_learned_rules
+        from expense_tracker.config import load_categories, load_rules, save_learned_rules
 
         rules = load_rules(root)
+        categories = load_categories(root)
     except FileNotFoundError as exc:
         click.echo(
             f"Error: {exc}. Run 'expense init' to create the project structure.",
@@ -206,6 +214,7 @@ def learn(original: str, corrected: str, verbose: bool) -> None:
             original_path=Path(original),
             corrected_path=Path(corrected),
             rules=rules,
+            categories=categories,
         )
     except FileNotFoundError as exc:
         click.echo(f"Error: {exc}", err=True)
@@ -233,6 +242,10 @@ def learn(original: str, corrected: str, verbose: bool) -> None:
     click.echo(f"  New rules added:    {result.added}")
     click.echo(f"  Rules updated:      {result.updated}")
     click.echo(f"  Conflicts skipped:  {result.skipped}")
+    if result.invalid:
+        click.echo(f"  Rejected (not in categories.toml): {len(result.invalid)}")
+        for problem in result.invalid:
+            click.echo(f"    {problem}")
 
     if verbose and (result.added > 0 or result.updated > 0):
         click.echo()
@@ -385,11 +398,13 @@ def enrich(
             a = txn["amount"]
             if isinstance(a, str):
                 a = Dec(a)
-            normalized_txns.append({
-                **txn,
-                "date": d,
-                "amount": a,
-            })
+            normalized_txns.append(
+                {
+                    **txn,
+                    "date": d,
+                    "amount": a,
+                }
+            )
 
         # Determine Amazon accounts from config.
         # If no [[enrichment.amazon]] sections exist, fall back to a single
@@ -409,9 +424,7 @@ def enrich(
                     err=True,
                 )
                 sys.exit(1)
-            amazon_accounts = [
-                a for a in amazon_accounts if a.label.lower() in wanted
-            ]
+            amazon_accounts = [a for a in amazon_accounts if a.label.lower() in wanted]
 
         if verbose:
             labels = [a.label for a in amazon_accounts]
@@ -484,9 +497,7 @@ def enrich(
                     err=True,
                 )
                 sys.exit(1)
-            venmo_accounts = [
-                a for a in VENMO_ACCOUNTS if a["label"].lower() in wanted
-            ]
+            venmo_accounts = [a for a in VENMO_ACCOUNTS if a["label"].lower() in wanted]
 
         try:
             result = enrich_venmo(
@@ -546,7 +557,7 @@ def _read_csv_transactions(csv_path: Path) -> list:
     from expense_tracker.models import Transaction
 
     transactions = []
-    with open(csv_path, "r", encoding="utf-8") as f:
+    with open(csv_path, encoding="utf-8") as f:
         reader = csv_mod.DictReader(f)
         for row in reader:
             txn = Transaction(
@@ -581,16 +592,17 @@ def _find_month_csvs(output_dir: Path) -> list[Path]:
         Sorted list of Path objects for matching CSV files.
     """
     month_csv_pattern = re.compile(r"^\d{4}-\d{2}\.csv$")
-    csvs = [
-        p for p in output_dir.iterdir()
-        if p.is_file() and month_csv_pattern.match(p.name)
-    ]
+    csvs = [p for p in output_dir.iterdir() if p.is_file() and month_csv_pattern.match(p.name)]
     return sorted(csvs)
 
 
 @cli.command()
-@click.option("--month", default=None, help="Target month in YYYY-MM format (upserts only that month).")
-@click.option("--all", "push_all", is_flag=True, default=False, help="Clear sheet and push all months.")
+@click.option(
+    "--month", default=None, help="Target month in YYYY-MM format (upserts only that month)."
+)
+@click.option(
+    "--all", "push_all", is_flag=True, default=False, help="Clear sheet and push all months."
+)
 @click.option("--verbose", is_flag=True, default=False, help="Detailed progress output.")
 def push(month: str | None, push_all: bool, verbose: bool) -> None:
     """Push processed transaction data to Google Sheets.
@@ -735,35 +747,6 @@ def push(month: str | None, push_all: bool, verbose: bool) -> None:
     click.echo()
 
 
-def _validate_category_choice(
-    category: object,
-    subcategory: object,
-    categories: list[dict],
-) -> tuple[bool, str]:
-    """Validate a category/subcategory pair against the taxonomy.
-
-    Returns ``(ok, message)``; *message* is empty when *ok* is True.
-    """
-    cat_map = {c["name"]: list(c.get("subcategories", [])) for c in categories}
-    if category is not None and category not in cat_map and category != "Uncategorized":
-        valid = ", ".join(sorted(cat_map))
-        return False, f"unknown category {category!r}. Valid categories: {valid}"
-    if subcategory in (None, ""):
-        return True, ""
-    if category is not None and category in cat_map:
-        subs = cat_map[category]
-        if subcategory not in subs:
-            valid = ", ".join(subs) if subs else "(none)"
-            return False, (
-                f"{subcategory!r} is not a subcategory of {category!r}. Valid: {valid}"
-            )
-        return True, ""
-    valid_subs = sorted({s for subs in cat_map.values() for s in subs})
-    if subcategory not in valid_subs:
-        return False, f"unknown subcategory {subcategory!r}"
-    return True, ""
-
-
 @cli.command()
 @click.option("--month", required=True, help="Target month in YYYY-MM format.")
 @click.option(
@@ -794,11 +777,15 @@ def _validate_category_choice(
     "--dry-run", is_flag=True, default=False, help="Preview changes without writing anything."
 )
 @click.option(
-    "--local-only", is_flag=True, default=False,
+    "--local-only",
+    is_flag=True,
+    default=False,
     help="Update only output/YYYY-MM.csv (skip Google Sheets).",
 )
 @click.option(
-    "--sheet-only", is_flag=True, default=False,
+    "--sheet-only",
+    is_flag=True,
+    default=False,
     help="Update only Google Sheets (skip the local CSV).",
 )
 @click.option("--verbose", is_flag=True, default=False, help="Show per-row changes.")
@@ -839,14 +826,10 @@ def update(
         sys.exit(1)
 
     if not transaction_ids and not row_numbers:
-        click.echo(
-            "Error: provide at least one --transaction-id or --row selector.", err=True
-        )
+        click.echo("Error: provide at least one --transaction-id or --row selector.", err=True)
         sys.exit(1)
     if local_only and sheet_only:
-        click.echo(
-            "Error: --local-only and --sheet-only are mutually exclusive.", err=True
-        )
+        click.echo("Error: --local-only and --sheet-only are mutually exclusive.", err=True)
         sys.exit(1)
     if local_only and row_numbers:
         click.echo(
@@ -893,7 +876,9 @@ def update(
         )
         sys.exit(1)
 
-    ok, message = _validate_category_choice(
+    from expense_tracker.taxonomy import validate_category_choice
+
+    ok, message = validate_category_choice(
         patch.get("category"), patch.get("subcategory"), categories
     )
     if not ok:
@@ -907,9 +892,7 @@ def update(
     sheet_records: list[dict] = []
     if wants_sheet:
         if config.sheets is None or not config.sheets.spreadsheet_id:
-            click.echo(
-                "Error: Google Sheets is not configured. Use --local-only.", err=True
-            )
+            click.echo("Error: Google Sheets is not configured. Use --local-only.", err=True)
             sys.exit(1)
 
         from expense_tracker.sheets import (
@@ -943,16 +926,12 @@ def update(
     local_updated = 0
     if wants_local and not dry_run:
         if not csv_path.exists():
-            click.echo(
-                f"Warning: {csv_path} not found; skipped local CSV update.", err=True
-            )
+            click.echo(f"Warning: {csv_path} not found; skipped local CSV update.", err=True)
         else:
             from expense_tracker.export import patch_csv_rows
 
             try:
-                local_updated = patch_csv_rows(
-                    csv_path, {tid: patch for tid in resolved_ids}
-                )
+                local_updated = patch_csv_rows(csv_path, {tid: patch for tid in resolved_ids})
             except Exception as exc:
                 click.echo(f"Error updating {csv_path}: {exc}", err=True)
                 sys.exit(1)
@@ -987,9 +966,7 @@ def update(
         )
     if wants_local and not sheet_records:
         local_status = "no changes written" if dry_run else f"{local_updated} updated"
-        click.echo(
-            f"\n{len(resolved_ids)} local row(s) targeted for {month} ({local_status})."
-        )
+        click.echo(f"\n{len(resolved_ids)} local row(s) targeted for {month} ({local_status}).")
     if not sheet_records and not wants_local:
         click.echo(f"No rows targeted for {month}.")
 
@@ -1075,9 +1052,7 @@ def download(
         click.echo(f"Error: {exc.format_message()}", err=True)
         sys.exit(1)
 
-    sources = (
-        ["chase", "capital-one", "elevations"] if source == "all" else [source.lower()]
-    )
+    sources = ["chase", "capital-one", "elevations"] if source == "all" else [source.lower()]
 
     for src in sources:
         click.echo(f"\nDownloading {src} for {month}…")
@@ -1098,12 +1073,15 @@ async def _download_source(
     kwargs = dict(month=month, root=root, auth_dir=auth_dir, headless=headless)
     if source == "chase":
         from expense_tracker.download.chase import download_chase
+
         return await download_chase(**kwargs)
     elif source == "capital-one":
         from expense_tracker.download.capital_one import download_capital_one
+
         return await download_capital_one(**kwargs)
     elif source == "elevations":
         from expense_tracker.download.elevations import download_elevations
+
         return await download_elevations(**kwargs)
     else:
         raise ValueError(f"Unknown source: {source}")
@@ -1126,12 +1104,15 @@ def _run_auth(bank: str, root: Path, auth_dir: Path) -> None:
         try:
             if bank == "chase":
                 from expense_tracker.download.chase import download_chase
+
                 await download_chase(**kwargs)
             elif bank == "capital-one":
                 from expense_tracker.download.capital_one import download_capital_one
+
                 await download_capital_one(**kwargs)
             elif bank == "elevations":
                 from expense_tracker.download.elevations import download_elevations
+
                 await download_elevations(**kwargs)
         except Exception:
             pass  # Auth was the goal, download failure is expected.

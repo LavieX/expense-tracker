@@ -213,7 +213,8 @@ class TestProcessCommand:
             "[Errno 2] No such file or directory: 'config.toml'"
         )
         result = runner.invoke(
-            cli, ["process", "--month", "2026-01"],
+            cli,
+            ["process", "--month", "2026-01"],
             catch_exceptions=False,
         )
         # Should mention running 'expense init' or show a file-not-found error
@@ -247,9 +248,7 @@ class TestProcessCommand:
 
         pipeline_result = _make_pipeline_result()
         mock_pipeline_run.return_value = pipeline_result
-        mock_categorize.return_value = StageResult(
-            transactions=pipeline_result.transactions
-        )
+        mock_categorize.return_value = StageResult(transactions=pipeline_result.transactions)
         mock_export.return_value = Path("output/2026-01.csv")
 
         result = runner.invoke(
@@ -299,9 +298,7 @@ class TestProcessCommand:
 
         pipeline_result = _make_pipeline_result()
         mock_pipeline_run.return_value = pipeline_result
-        mock_categorize.return_value = StageResult(
-            transactions=pipeline_result.transactions
-        )
+        mock_categorize.return_value = StageResult(transactions=pipeline_result.transactions)
         mock_export.return_value = Path("output/2026-01.csv")
 
         result = runner.invoke(
@@ -316,6 +313,7 @@ class TestProcessCommand:
         mock_categorize.assert_called_once()
         call_kwargs = mock_categorize.call_args
         from expense_tracker.llm import NullAdapter
+
         adapter = call_kwargs.kwargs.get("llm_adapter")
         assert isinstance(adapter, NullAdapter)
 
@@ -346,9 +344,7 @@ class TestProcessCommand:
 
         pipeline_result = _make_pipeline_result()
         mock_pipeline_run.return_value = pipeline_result
-        mock_categorize.return_value = StageResult(
-            transactions=pipeline_result.transactions
-        )
+        mock_categorize.return_value = StageResult(transactions=pipeline_result.transactions)
         mock_export.return_value = Path("output/2026-01.csv")
 
         result = runner.invoke(
@@ -360,6 +356,7 @@ class TestProcessCommand:
         assert result.exit_code == 0, result.output
 
         from expense_tracker.llm import NullAdapter
+
         call_kwargs = mock_categorize.call_args
         adapter = call_kwargs.kwargs.get("llm_adapter")
         assert isinstance(adapter, NullAdapter)
@@ -389,9 +386,7 @@ class TestProcessCommand:
 
         pipeline_result = _make_pipeline_result()
         mock_pipeline_run.return_value = pipeline_result
-        mock_categorize.return_value = StageResult(
-            transactions=pipeline_result.transactions
-        )
+        mock_categorize.return_value = StageResult(transactions=pipeline_result.transactions)
         mock_export.return_value = Path("output/2026-01.csv")
 
         result = runner.invoke(
@@ -403,6 +398,7 @@ class TestProcessCommand:
         assert result.exit_code == 0, result.output
 
         from expense_tracker.llm import AnthropicAdapter
+
         call_kwargs = mock_categorize.call_args
         adapter = call_kwargs.kwargs.get("llm_adapter")
         assert isinstance(adapter, AnthropicAdapter)
@@ -432,9 +428,7 @@ class TestProcessCommand:
 
         pipeline_result = _make_pipeline_result()
         mock_pipeline_run.return_value = pipeline_result
-        mock_categorize.return_value = StageResult(
-            transactions=pipeline_result.transactions
-        )
+        mock_categorize.return_value = StageResult(transactions=pipeline_result.transactions)
         mock_export.return_value = Path("output/2026-01.csv")
 
         result = runner.invoke(
@@ -500,9 +494,7 @@ class TestProcessCommand:
 
         pipeline_result = _make_pipeline_result()
         mock_pipeline_run.return_value = pipeline_result
-        mock_categorize.return_value = StageResult(
-            transactions=pipeline_result.transactions
-        )
+        mock_categorize.return_value = StageResult(transactions=pipeline_result.transactions)
         mock_export.side_effect = PermissionError("output dir not writable")
 
         result = runner.invoke(
@@ -631,8 +623,10 @@ class TestLearnCommand:
             cli,
             [
                 "learn",
-                "--original", str(original_path),
-                "--corrected", str(corrected_path),
+                "--original",
+                str(original_path),
+                "--corrected",
+                str(corrected_path),
                 "--verbose",
             ],
             catch_exceptions=False,
@@ -915,16 +909,12 @@ class TestUpdateCommand:
     """Tests for the `expense update` row-level patcher."""
 
     def test_requires_selector(self, runner: CliRunner) -> None:
-        result = runner.invoke(
-            cli, ["update", "--month", "2026-06", "--category", "Shopping"]
-        )
+        result = runner.invoke(cli, ["update", "--month", "2026-06", "--category", "Shopping"])
         assert result.exit_code != 0
         assert "at least one" in result.output
 
     def test_requires_a_field(self, runner: CliRunner) -> None:
-        result = runner.invoke(
-            cli, ["update", "--month", "2026-06", "--transaction-id", "abc"]
-        )
+        result = runner.invoke(cli, ["update", "--month", "2026-06", "--transaction-id", "abc"])
         assert result.exit_code != 0
         assert "no fields to update" in result.output
 
@@ -932,8 +922,15 @@ class TestUpdateCommand:
         result = runner.invoke(
             cli,
             [
-                "update", "--month", "2026-06", "--transaction-id", "abc",
-                "--category", "Shopping", "--local-only", "--sheet-only",
+                "update",
+                "--month",
+                "2026-06",
+                "--transaction-id",
+                "abc",
+                "--category",
+                "Shopping",
+                "--local-only",
+                "--sheet-only",
             ],
         )
         assert result.exit_code != 0
@@ -943,8 +940,14 @@ class TestUpdateCommand:
         result = runner.invoke(
             cli,
             [
-                "update", "--month", "2026-06", "--row", "2",
-                "--category", "Shopping", "--local-only",
+                "update",
+                "--month",
+                "2026-06",
+                "--row",
+                "2",
+                "--category",
+                "Shopping",
+                "--local-only",
             ],
         )
         assert result.exit_code != 0
@@ -954,8 +957,13 @@ class TestUpdateCommand:
         result = runner.invoke(
             cli,
             [
-                "update", "--month", "2026-06", "--transaction-id", "abc",
-                "--category", "Nonsense",
+                "update",
+                "--month",
+                "2026-06",
+                "--transaction-id",
+                "abc",
+                "--category",
+                "Nonsense",
             ],
         )
         assert result.exit_code != 0
@@ -977,8 +985,15 @@ class TestUpdateCommand:
         result = runner.invoke(
             cli,
             [
-                "update", "--month", "2026-06", "--transaction-id", "abc",
-                "--category", "Shopping", "--subcategory", "Cosmetics",
+                "update",
+                "--month",
+                "2026-06",
+                "--transaction-id",
+                "abc",
+                "--category",
+                "Shopping",
+                "--subcategory",
+                "Cosmetics",
             ],
         )
         assert result.exit_code != 0
@@ -1054,8 +1069,15 @@ class TestUpdateCommand:
         result = runner.invoke(
             cli,
             [
-                "update", "--month", "2026-06", "--transaction-id", "abc123456789",
-                "--category", "Personal Care", "--subcategory", "Cosmetics",
+                "update",
+                "--month",
+                "2026-06",
+                "--transaction-id",
+                "abc123456789",
+                "--category",
+                "Personal Care",
+                "--subcategory",
+                "Cosmetics",
             ],
         )
 
@@ -1120,8 +1142,15 @@ class TestUpdateCommand:
         result = runner.invoke(
             cli,
             [
-                "update", "--month", "2026-06", "--transaction-id", "abc123456789",
-                "--category", "Personal Care", "--subcategory", "Cosmetics",
+                "update",
+                "--month",
+                "2026-06",
+                "--transaction-id",
+                "abc123456789",
+                "--category",
+                "Personal Care",
+                "--subcategory",
+                "Cosmetics",
                 "--dry-run",
             ],
         )
@@ -1171,8 +1200,15 @@ class TestUpdateCommand:
         result = runner.invoke(
             cli,
             [
-                "update", "--month", "2026-06", "--transaction-id", "abc123456789",
-                "--category", "Personal Care", "--subcategory", "Cosmetics",
+                "update",
+                "--month",
+                "2026-06",
+                "--transaction-id",
+                "abc123456789",
+                "--category",
+                "Personal Care",
+                "--subcategory",
+                "Cosmetics",
                 "--local-only",
             ],
         )
@@ -1182,3 +1218,23 @@ class TestUpdateCommand:
         rows = list(csv.DictReader((project / "output" / "2026-06.csv").open()))
         assert rows[0]["category"] == "Personal Care"
         assert rows[0]["subcategory"] == "Cosmetics"
+
+
+class TestProcessTaxonomyWarning:
+    def test_off_taxonomy_rule_is_reported(
+        self, tmp_project_dir: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A user rule naming an unknown subcategory surfaces as a warning."""
+        rules_path = tmp_project_dir / "rules.toml"
+        text = rules_path.read_text()
+        text = text.replace(
+            "[user_rules]", '[user_rules]\n"ZZZ TAXONOMY PROBE" = "Shopping:Not A Real Sub"', 1
+        )
+        rules_path.write_text(text)
+        monkeypatch.chdir(tmp_project_dir)
+
+        result = runner.invoke(cli, ["process", "--month", "2026-01", "--no-llm"])
+
+        assert result.exit_code == 0, result.output
+        assert "Rule outside categories.toml taxonomy" in result.output
+        assert "ZZZ TAXONOMY PROBE" in result.output

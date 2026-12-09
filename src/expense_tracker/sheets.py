@@ -81,9 +81,7 @@ def _authenticate(config: SheetsConfig, root: Path):
         creds_path = root / creds_path
 
     if not creds_path.exists():
-        raise FileNotFoundError(
-            f"Google service account credentials not found: {creds_path}"
-        )
+        raise FileNotFoundError(f"Google service account credentials not found: {creds_path}")
 
     scopes = [
         "https://www.googleapis.com/auth/spreadsheets",
@@ -118,7 +116,7 @@ def push_to_sheets(
         Number of data rows written.
     """
     try:
-        import gspread
+        import gspread  # noqa: F401  -- availability check before authenticating
     except ImportError as exc:
         raise ImportError(
             "Google Sheets integration requires gspread and google-auth. "
@@ -147,7 +145,9 @@ def _replace_all(worksheet, transactions: list[Transaction]) -> int:
 
 
 def _upsert_month(
-    worksheet, transactions: list[Transaction], month: str,
+    worksheet,
+    transactions: list[Transaction],
+    month: str,
 ) -> int:
     """Replace only the specified month's rows, preserving everything else.
 
@@ -179,8 +179,15 @@ def _upsert_month(
         logger.warning("No 'month' column in sheet header. Doing full replace.")
         return _replace_all(worksheet, transactions)
 
-    # Filter out rows for the target month
-    kept_rows = [row for row in data_rows if row[month_col] != month]
+    # Filter out rows for the target month.  Sheets renders month cells
+    # written with USER_ENTERED as dates ("2025-1"), so compare via
+    # _month_matches rather than string equality -- otherwise re-pushing an
+    # older month leaves its old rows in place and duplicates them.
+    kept_rows = [
+        row
+        for row in data_rows
+        if not (len(row) > month_col and _month_matches(row[month_col], month))
+    ]
     removed_count = len(data_rows) - len(kept_rows)
 
     # Build new rows for the target month
@@ -200,7 +207,10 @@ def _upsert_month(
 
     logger.info(
         "Upserted %s: removed %d old rows, wrote %d new rows (%d total)",
-        month, removed_count, len(new_rows), len(all_data),
+        month,
+        removed_count,
+        len(new_rows),
+        len(all_data),
     )
     return len(new_rows)
 
@@ -382,9 +392,7 @@ def update_sheet_rows(
     if missing:
         raise KeyError(f"Transaction ID(s) not found in sheet: {', '.join(missing)}")
     if invalid:
-        raise IndexError(
-            f"Row number(s) out of range: {', '.join(str(r) for r in invalid)}"
-        )
+        raise IndexError(f"Row number(s) out of range: {', '.join(str(r) for r in invalid)}")
 
     tid_col = header.index("transaction_id") if "transaction_id" in header else None
     month_col = header.index("month") if "month" in header else None
@@ -396,9 +404,7 @@ def update_sheet_rows(
         if month is not None and month_col is not None:
             cell_month = row[month_col] if len(row) > month_col else ""
             if cell_month and not _month_matches(cell_month, month):
-                raise ValueError(
-                    f"Sheet row {index + 2} belongs to {cell_month!r}, not {month!r}"
-                )
+                raise ValueError(f"Sheet row {index + 2} belongs to {cell_month!r}, not {month!r}")
         changes = compute_patch(header, row, patch)
         transaction_id = ""
         if tid_col is not None and len(row) > tid_col:
@@ -414,10 +420,7 @@ def update_sheet_rows(
             cell_updates.append((index + 2, header.index(column) + 1, new))
 
     if not dry_run and cell_updates:
-        body = [
-            {"range": rowcol_to_a1(r, c), "values": [[v]]}
-            for r, c, v in cell_updates
-        ]
+        body = [{"range": rowcol_to_a1(r, c), "values": [[v]]} for r, c, v in cell_updates]
         worksheet.batch_update(body, value_input_option="RAW")
 
     return records

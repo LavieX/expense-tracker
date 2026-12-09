@@ -31,7 +31,7 @@ from expense_tracker.models import (
     StageResult,
     Transaction,
 )
-
+from expense_tracker.taxonomy import validate_category_choice
 
 # ---------------------------------------------------------------------------
 # LLM Adapter Protocol
@@ -129,9 +129,10 @@ def match_rules(
     merchant_upper = merchant.upper()
     best: MerchantRule | None = None
     for rule in rules:
-        if rule.pattern.upper() in merchant_upper:
-            if best is None or len(rule.pattern) > len(best.pattern):
-                best = rule
+        if rule.pattern.upper() in merchant_upper and (
+            best is None or len(rule.pattern) > len(best.pattern)
+        ):
+            best = rule
 
     # If the merchant match is generic and we have a description,
     # try to find a more specific match in the description.
@@ -164,9 +165,10 @@ def _match_against_text(text: str, rules: list[MerchantRule]) -> MerchantRule | 
     text_upper = text.upper()
     best: MerchantRule | None = None
     for rule in rules:
-        if rule.pattern.upper() in text_upper:
-            if best is None or len(rule.pattern) > len(best.pattern):
-                best = rule
+        if rule.pattern.upper() in text_upper and (
+            best is None or len(rule.pattern) > len(best.pattern)
+        ):
+            best = rule
     return best
 
 
@@ -236,6 +238,8 @@ def categorize(
                     suggestion_by_merchant[s["merchant"].upper()] = s
 
             applied = 0
+            rejected_cats = 0
+            dropped_subcats = 0
             for txn in uncategorized:
                 # Try ID match first (reliable), then merchant fallback
                 suggestion = suggestion_by_id.get(txn.transaction_id)
@@ -244,17 +248,37 @@ def categorize(
 
                 if suggestion:
                     cat = suggestion.get("category", "")
-                    subcat = suggestion.get("subcategory", "")
-                    if cat:
-                        txn.category = cat
-                        txn.subcategory = subcat or ""
-                        applied += 1
+                    subcat = suggestion.get("subcategory", "") or ""
+                    if not cat:
+                        continue
+                    # Keep LLM output inside the taxonomy: an invented
+                    # category stays Uncategorized; an invented subcategory
+                    # is dropped (surfacing in the missing-subcategory count).
+                    if not validate_category_choice(cat, "", categories)[0]:
+                        rejected_cats += 1
+                        continue
+                    if subcat and not validate_category_choice(cat, subcat, categories)[0]:
+                        dropped_subcats += 1
+                        subcat = ""
+                    txn.category = cat
+                    txn.subcategory = subcat
+                    applied += 1
+
+            if rejected_cats:
+                warnings.append(
+                    f"AI categorization: {rejected_cats} suggestion(s) used a category "
+                    f"not in categories.toml (left Uncategorized)"
+                )
+            if dropped_subcats:
+                warnings.append(
+                    f"AI categorization: dropped {dropped_subcats} subcategory suggestion(s) "
+                    f"not in categories.toml"
+                )
 
             still_uncat = len(uncategorized) - applied
             if still_uncat > 0:
                 warnings.append(
-                    f"AI categorization: {still_uncat} transaction(s) "
-                    f"not matched in response"
+                    f"AI categorization: {still_uncat} transaction(s) not matched in response"
                 )
 
     elif uncategorized and llm_adapter is None:
@@ -287,6 +311,7 @@ def learn(
     original_path: Path,
     corrected_path: Path,
     rules: list[MerchantRule],
+    categories: list[dict] | None = None,
 ) -> LearnResult:
     """Compare original and corrected CSVs, extract new/updated rules.
 
@@ -309,10 +334,15 @@ def learn(
         corrected_path: Path to the user-corrected CSV.
         rules: The current rule list (user + learned), as returned by
             ``config.load_rules()``.
+        categories: Optional taxonomy.  When given, corrections whose
+            category/subcategory is not in it are rejected (reported in
+            ``LearnResult.invalid``) instead of becoming rules -- a typo'd
+            or ad-hoc name in a corrected sheet would otherwise fork a
+            category into near-duplicate buckets.
 
     Returns:
         A ``LearnResult`` with counts of added, updated, and skipped
-        rules, plus the complete updated rule list.
+        rules, rejected corrections, plus the complete updated rule list.
     """
     original_txns = _read_csv_indexed(original_path)
     corrected_txns = _read_csv_indexed(corrected_path)
@@ -320,6 +350,7 @@ def learn(
     added = 0
     updated = 0
     skipped = 0
+    invalid: list[str] = []
 
     # Build mutable copies of rule lookups for efficient access.
     # User rules: keyed by pattern.upper() for matching checks.
@@ -354,6 +385,12 @@ def learn(
         if not merchant:
             continue
 
+        if categories is not None:
+            ok, message = validate_category_choice(corr_cat, corr_sub, categories)
+            if not ok or not corr_cat:
+                invalid.append(f"{merchant!r}: {message or 'empty category'}")
+                continue
+
         # Check if a user rule covers this merchant.
         if _has_user_rule_match(merchant, rules):
             skipped += 1
@@ -381,6 +418,7 @@ def learn(
         updated=updated,
         skipped=skipped,
         rules=rules,
+        invalid=invalid,
     )
 
 
@@ -392,10 +430,7 @@ def learn(
 def _has_user_rule_match(merchant: str, rules: list[MerchantRule]) -> bool:
     """Check if any user rule matches (substring, case-insensitive) the merchant."""
     merchant_upper = merchant.upper()
-    for rule in rules:
-        if rule.source == "user" and rule.pattern.upper() in merchant_upper:
-            return True
-    return False
+    return any(rule.source == "user" and rule.pattern.upper() in merchant_upper for rule in rules)
 
 
 def _read_csv_indexed(path: Path) -> dict[str, dict[str, str]]:

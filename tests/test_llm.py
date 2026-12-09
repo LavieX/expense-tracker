@@ -9,7 +9,6 @@ import json
 from unittest.mock import patch
 
 import httpx
-import pytest
 
 from expense_tracker.llm import (
     AnthropicAdapter,
@@ -92,8 +91,14 @@ class TestBuildPrompt:
         """Prompt includes all transaction details in pipe-delimited format."""
         prompt = _build_prompt(SAMPLE_TRANSACTIONS, SAMPLE_CATEGORIES)
         assert "## Transactions" in prompt
-        assert "txn_target_001 | TARGET 00022186 | TARGET        00022186 | -127.98 | 2026-01-25" in prompt
-        assert "txn_rei_001 | REI.COM 800-426-4840 | REI.COM  800-426-4840 | -160.65 | 2026-01-12" in prompt
+        assert (
+            "txn_target_001 | TARGET 00022186 | TARGET        00022186 | -127.98 | 2026-01-25"
+            in prompt
+        )
+        assert (
+            "txn_rei_001 | REI.COM 800-426-4840 | REI.COM  800-426-4840 | -160.65 | 2026-01-12"
+            in prompt
+        )
 
     def test_contains_response_format_instructions(self):
         """Prompt includes JSON response format instructions."""
@@ -144,9 +149,7 @@ class TestParseResponse:
         """Parses JSON wrapped in markdown code fences."""
         text = (
             "Here are the categorizations:\n\n"
-            "```json\n"
-            + json.dumps(SAMPLE_LLM_SUGGESTIONS)
-            + "\n```"
+            "```json\n" + json.dumps(SAMPLE_LLM_SUGGESTIONS) + "\n```"
         )
         result = _parse_response(text)
         assert len(result) == 2
@@ -364,7 +367,10 @@ class TestAnthropicAdapter:
         adapter = self._make_adapter()
         mock_response = httpx.Response(
             status_code=401,
-            json={"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}},
+            json={
+                "type": "error",
+                "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+            },
             request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
         )
         with (
@@ -380,7 +386,10 @@ class TestAnthropicAdapter:
         adapter = self._make_adapter()
         mock_response = httpx.Response(
             status_code=429,
-            json={"type": "error", "error": {"type": "rate_limit_error", "message": "rate limited"}},
+            json={
+                "type": "error",
+                "error": {"type": "rate_limit_error", "message": "rate limited"},
+            },
             request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
         )
         with (
@@ -497,9 +506,7 @@ class TestAnthropicAdapter:
             json={
                 "id": "msg_test",
                 "type": "message",
-                "content": [
-                    {"type": "text", "text": "I cannot categorize these transactions."}
-                ],
+                "content": [{"type": "text", "text": "I cannot categorize these transactions."}],
             },
             request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
         )

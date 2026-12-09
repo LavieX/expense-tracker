@@ -10,6 +10,11 @@ Pipeline: parse → filter month → exclude → dedupe → detect transfers →
 (item-level splits from Amazon/Target/Venmo scrapes) → categorize (rules +
 Claude LLM) → export CSV → optionally push to Google Sheets.
 
+**Monthly workflow:** the user downloads bank CSVs by hand into `input/`
+(bank bot detection defeats scripted download) and says **"new files are
+ready"** — that kicks off the `monthly-close` skill
+(`.claude/skills/monthly-close/SKILL.md`; pi: `/monthly-close`).
+
 - Python 3.12, src layout (`src/expense_tracker/`), Click CLI, ~9.3k LOC
 - Full design doc: `docs/architecture.md` (read it before non-trivial changes)
 - Issue tracking: **Beads** (`bd`) — see "Issue Tracking" below
@@ -28,16 +33,13 @@ Use the project venv (`.venv/`) — either activate it or call binaries directly
 
 Run a single test file while iterating: `.venv/bin/pytest tests/test_parsers.py -x`
 
-CI (`.github/workflows/ci.yml`) runs `ruff check src/ tests/` and `pytest` on
-Python 3.12. Note: `pyproject.toml` specifies `ruff>=0.8` unpinned, so CI
-installs the latest ruff, which currently reports pre-existing violations
-(see the note below).
+CI (`.github/workflows/ci.yml`) runs `ruff check`, `ruff format --check`, and
+`pytest` on Python 3.12. Ruff is pinned in `pyproject.toml` (`ruff==0.16.10`)
+so new ruff releases can't break CI; bump it deliberately.
 
-**Before considering any task done: run `pytest` (must pass — currently 453
-tests) and `ruff check` on the files you touched.** Note: the repo carries
-pre-existing ruff debt (~110 violations under ruff 0.15.x, mostly in
-`download/`, `enrichment/`, and E501 long lines) — don't add *new*
-violations, and don't mass-fix unrelated lint as part of a feature change.
+**Before considering any task done: `pytest` must pass and `ruff check` +
+`ruff format --check` must be clean** (`make test lint`). The tree is
+lint-clean as of 2026-11 — keep it that way.
 
 ## Repo Layout
 
@@ -51,16 +53,17 @@ src/expense_tracker/
     llm.py            # ClaudeCodeAdapter (primary), AnthropicAdapter, NullAdapter
     recurring.py      # Auto-detect recurring merchants from historical CSVs
     export.py         # Monthly CSV writer + stdout summary
+    taxonomy.py       # Category validation against categories.toml (rules, learn, LLM)
     sheets.py         # Google Sheets push (month upsert or full rewrite)
     parsers/          # chase.py, capital_one.py, elevations.py + registry
     enrichment/       # amazon.py, target.py, venmo.py, cache.py + provider registry
-    download/         # Playwright bank CSV downloaders + base.py (Proton Pass creds)
+    download/         # Playwright bank downloaders — NOT used (bot detection); manual
 tests/                # pytest; fixtures in tests/fixtures/, helpers in conftest.py
 docs/architecture.md  # The design document
 .pi/settings.json     # Project pi settings (requires project trust to load)
 .pi/prompts/          # Prompt templates: /monthly-close, /add-parser
 rules.toml            # Merchant→category knowledge base (the crown jewel)
-categories.toml       # 18-category taxonomy
+categories.toml       # 20-category taxonomy — the single source of valid names
 config.toml.example   # Template; real config.toml is gitignored
 ```
 
@@ -81,20 +84,30 @@ Scoped agent docs: read `src/AGENTS.md` before modifying application code and
    `tmp_project_dir` fixture instead.
 
 2. **Never hand-edit the `[learned_rules]` section of `rules.toml`.** It is
-   managed by `expense learn`. User rules go in `[user_rules]`.
+   managed by `expense learn`. User rules go in `[user_rules]`. To correct a
+   stale learned rule, add a `[user_rules]` entry with the *identical*
+   pattern — it wins the longest-match tie.
 
-3. **Conventional commits:** `feat:`, `fix:`, `refactor:`, `test:`, `docs:`,
+3. **Every rule must use names from `categories.toml`.**
+   `tests/test_taxonomy.py` fails on any effective rule outside the
+   taxonomy. Adding a category/subcategory means editing `categories.toml`
+   *and* its copy `_DEFAULT_CATEGORIES_TOML` in `config.py` (also tested).
+
+4. **Conventional commits:** `feat:`, `fix:`, `refactor:`, `test:`, `docs:`,
    `chore:` — matching existing git history.
 
-4. **Run tests before declaring done; keep lint clean on files you touch**
-   (see Commands — note the pre-existing lint debt above).
+5. **Run tests before declaring done; keep lint and formatting clean**
+   (see Commands).
 
 ## Cautions
 
-- `expense download` and `expense enrich` drive **Playwright against real
-  bank/retailer accounts** using Proton Pass (`pass-cli`) credentials and
-  saved sessions in `.auth/`. Only run them when the user explicitly asks;
-  they may trigger MFA prompts or bot detection.
+- **Don't run `expense download`** — scripted bank download never got past
+  the banks' bot detection; the user downloads CSVs manually. The code is
+  kept but unused.
+- `expense enrich` drives **Playwright against real retailer/Venmo
+  accounts** using Proton Pass (`pass-cli`) credentials and saved sessions
+  in `.auth/`. Only run it when the user asks (the monthly close does, with
+  confirmation); it may trigger MFA prompts or bot detection.
 - `expense push` writes to a real Google Sheet. `--all` clears and rewrites
   the entire sheet — prefer `--month YYYY-MM` upserts, and confirm with the
   user before pushing.
@@ -113,7 +126,7 @@ bd ready                 # unblocked work
 bd show exp-<id>         # details
 bd create "Title"        # new issue
 bd update exp-<id> --claim          # claim before starting work
-bd update exp-<id> --status done    # close when finished
+bd close exp-<id>                   # close when finished
 ```
 
 When asked to pick up work, check `bd ready` first. Claim issues you start,

@@ -7,11 +7,16 @@ the gspread API (``get_all_values`` and ``batch_update``) to exercise
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+
 import pytest
 
+from expense_tracker.models import Transaction
 from expense_tracker.sheets import (
     COLUMNS,
     _month_matches,
+    _upsert_month,
     compute_patch,
     resolve_row_indexes,
     row_to_dict,
@@ -66,6 +71,12 @@ class FakeWorksheet:
 
     def get_all_values(self) -> list[list[str]]:
         return [list(r) for r in self.values]
+
+    def clear(self) -> None:
+        self.values = []
+
+    def update(self, values, value_input_option=None) -> None:
+        self.values = [list(r) for r in values]
 
     def batch_update(self, data, value_input_option=None) -> dict:
         self.calls.append(data)
@@ -207,9 +218,7 @@ class TestUpdateSheetRows:
         assert records[0]["changes"]["category"] == ("Uncategorized", "Personal Care")
 
     def test_write_updates_only_target_cells(self) -> None:
-        worksheet = FakeWorksheet(
-            _sheet(_row("aaa"), _row("bbb", category="Food & Dining"))
-        )
+        worksheet = FakeWorksheet(_sheet(_row("aaa"), _row("bbb", category="Food & Dining")))
         update_sheet_rows(
             worksheet,
             patch={"category": "Personal Care", "subcategory": "Cosmetics"},
@@ -305,3 +314,43 @@ class TestUpdateSheetRows:
                 patch={"category": "Personal Care"},
                 transaction_ids=["aaa"],
             )
+
+
+# ---------------------------------------------------------------------------
+# _upsert_month (exp-bto)
+# ---------------------------------------------------------------------------
+
+
+def _txn(transaction_id: str, day: date) -> Transaction:
+    return Transaction(
+        transaction_id=transaction_id,
+        date=day,
+        merchant="KING SOOPERS",
+        description="KING SOOPERS #123",
+        amount=Decimal("-10.00"),
+        institution="chase",
+        account="Chase Credit Card",
+    )
+
+
+class TestUpsertMonth:
+    def test_replaces_rows_rendered_as_unpadded_dates(self) -> None:
+        # Google Sheets renders a USER_ENTERED "2025-01" as "2025-1".
+        worksheet = FakeWorksheet(
+            _sheet(_row("old1", month="2025-1"), _row("keep", month="2025-2"))
+        )
+        written = _upsert_month(worksheet, [_txn("new1", date(2025, 1, 15))], "2025-01")
+        assert written == 1
+        ids = _column(worksheet.values, "transaction_id")
+        assert sorted(ids) == ["keep", "new1"]
+
+    def test_replaces_mixed_padded_and_unpadded_rows(self) -> None:
+        worksheet = FakeWorksheet(_sheet(_row("a", month="2025-03"), _row("b", month="2025-3")))
+        _upsert_month(worksheet, [_txn("c", date(2025, 3, 1))], "2025-03")
+        assert _column(worksheet.values, "transaction_id") == ["c"]
+
+    def test_ragged_row_without_month_cell_is_kept(self) -> None:
+        ragged = ["zzz", "2025-01-01"]
+        worksheet = FakeWorksheet(_sheet(ragged))
+        _upsert_month(worksheet, [_txn("n", date(2025, 1, 2))], "2025-01")
+        assert worksheet.values[1][0] == "zzz"
