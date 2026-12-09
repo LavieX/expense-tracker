@@ -1124,3 +1124,94 @@ def _run_auth(bank: str, root: Path, auth_dir: Path) -> None:
 
     asyncio.run(_auth())
     click.echo(f"  Auth complete for {bank}.")
+
+
+# ---------------------------------------------------------------------------
+# Budget app database
+# ---------------------------------------------------------------------------
+
+
+@cli.group(name="db")
+def db_group() -> None:
+    """Manage the Budget app database."""
+
+
+@db_group.command(name="import-history")
+@click.option(
+    "--db",
+    "db_path",
+    default="data/budget.db",
+    show_default=True,
+    help="Database file (relative to the project root).",
+)
+@click.option(
+    "--from",
+    "source",
+    type=click.Choice(["sheet", "csv"]),
+    default="sheet",
+    show_default=True,
+    help="Where categorized history comes from: the Google Sheet or output/*.csv.",
+)
+@click.option("--fresh", is_flag=True, help="Delete an existing database file first.")
+def db_import_history(db_path: str, source: str, fresh: bool) -> None:
+    """Load all bank CSVs and categorized history into a new database."""
+    from expense_tracker import db as dbmod
+    from expense_tracker.config import load_config, load_exclude_patterns
+    from expense_tracker.history import import_history
+
+    root = Path.cwd()
+    config = load_config(root)
+    path = root / db_path
+    if fresh:
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+    rows = None
+    if source == "sheet":
+        if config.sheets is None or not config.sheets.spreadsheet_id:
+            click.echo("Error: no [sheets] config; use --from csv", err=True)
+            sys.exit(1)
+        from expense_tracker.sheets import fetch_rows_by_month
+
+        rows, sheet_warnings = fetch_rows_by_month(config.sheets, root)
+        for warning in sheet_warnings:
+            click.echo(f"Warning: {warning}", err=True)
+
+    conn = dbmod.connect(path)
+    try:
+        report = import_history(conn, config, root, load_exclude_patterns(root), rows)
+    except ValueError as exc:
+        click.echo(f"Error: {exc} (use --fresh)", err=True)
+        sys.exit(1)
+    finally:
+        conn.close()
+
+    click.echo(f"Database: {path}")
+    click.echo(
+        f"Bank CSVs: {report.input_files} files, {report.bank_rows_parsed} rows parsed, "
+        f"{report.bank_rows_stored} distinct bank transactions"
+    )
+    click.echo(
+        f"Categorized history ({source}): {report.output_files} months, "
+        f"{report.output_rows} rows -> {report.line_items} line items"
+    )
+    click.echo(f"Skipped legacy double counts: {report.duplicate_rows} rows")
+    click.echo(f"Rows with no matching bank CSV row (kept as-is): {report.orphan_rows}")
+    click.echo(
+        "Bank transactions by status: "
+        + ", ".join(f"{status}={n}" for status, n in report.status_counts.items())
+    )
+    click.echo("")
+    click.echo(
+        f"{'month':8} {'source':>12} {'database':>12} {'double-count':>13} {'unexplained':>12}"
+    )
+    bad = 0
+    for check in report.months:
+        bad += check.unexplained_cents != 0
+        click.echo(
+            f"{check.month:8} {check.csv_cents / 100:>12,.2f} {check.db_cents / 100:>12,.2f} "
+            f"{check.duplicate_cents / 100:>13,.2f} {check.unexplained_cents / 100:>12,.2f}"
+        )
+    if bad:
+        click.echo(f"\n{bad} month(s) have unexplained differences", err=True)
+        sys.exit(2)

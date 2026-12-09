@@ -424,3 +424,97 @@ def update_sheet_rows(
         worksheet.batch_update(body, value_input_option="RAW")
 
     return records
+
+
+# ---------------------------------------------------------------------------
+# Reading the sheet back (Budget app history import)
+# ---------------------------------------------------------------------------
+
+_SHEET_DATE_FORMATS = ("%Y-%m-%d", "%m/%d/%Y", "%Y/%m/%d", "%m/%d/%y")
+
+
+def normalize_sheet_date(cell: str) -> str:
+    """Normalize a sheet date cell to ISO ``YYYY-MM-DD``.
+
+    ``USER_ENTERED`` writes let Sheets reformat dates by locale, so a cell
+    may read ``2026-11-03`` or ``11/3/2026``.
+
+    Args:
+        cell: Raw cell text.
+
+    Returns:
+        The ISO date string.
+
+    Raises:
+        ValueError: If the cell is not a recognizable date.
+    """
+    from datetime import datetime
+
+    text = cell.strip()
+    for fmt in _SHEET_DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    raise ValueError(f"unrecognized date {cell!r}")
+
+
+def normalize_sheet_amount(cell: str) -> str:
+    """Normalize a sheet amount cell (``$1,234.50``, ``(12.00)``) to a plain decimal string.
+
+    Args:
+        cell: Raw cell text.
+
+    Returns:
+        A string ``Decimal`` accepts, e.g. ``-1234.50``.
+    """
+    text = cell.strip().replace("$", "").replace(",", "")
+    if text.startswith("(") and text.endswith(")"):
+        text = "-" + text[1:-1]
+    return text or "0"
+
+
+def rows_by_month_from_values(values: list[list[str]]) -> tuple[dict[str, list[dict]], list[str]]:
+    """Convert raw sheet values (header + rows) into export-shaped rows by month.
+
+    Args:
+        values: ``worksheet.get_all_values()`` output.
+
+    Returns:
+        ``(rows_by_month, warnings)`` -- dates ISO-normalized, amounts
+        plain decimals, month derived from the date.
+    """
+    if not values:
+        return {}, []
+    header = values[0]
+    by_month: dict[str, list[dict]] = {}
+    warnings: list[str] = []
+    for index, raw in enumerate(values[1:], start=2):
+        row = row_to_dict(header, raw)
+        if not row.get("transaction_id"):
+            continue
+        try:
+            row["date"] = normalize_sheet_date(row.get("date", ""))
+        except ValueError as exc:
+            warnings.append(f"sheet row {index}: skipped ({exc})")
+            continue
+        row["amount"] = normalize_sheet_amount(row.get("amount", ""))
+        row["month"] = row["date"][:7]
+        by_month.setdefault(row["month"], []).append(row)
+    return by_month, warnings
+
+
+def fetch_rows_by_month(
+    config: SheetsConfig, root: Path
+) -> tuple[dict[str, list[dict]], list[str]]:
+    """Read every row of the configured worksheet, grouped by month.
+
+    Args:
+        config: Sheets config (credentials, spreadsheet, worksheet).
+        root: Project root for resolving a relative credentials path.
+
+    Returns:
+        ``(rows_by_month, warnings)``; see :func:`rows_by_month_from_values`.
+    """
+    worksheet = _get_worksheet(_authenticate(config, root), config)
+    return rows_by_month_from_values(worksheet.get_all_values())

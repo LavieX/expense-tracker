@@ -16,7 +16,10 @@ rationale lives in `docs/architecture.md`.
 | `config.py` | TOML load/save, `expense init` scaffolding | `load_config`, `load_rules`, `save_learned_rules` |
 | `recurring.py` | Recurring-merchant auto-detection from historical CSVs | `detect_recurring` |
 | `export.py` | Monthly CSV + stdout summary | `export`, `print_summary` |
-| `sheets.py` | Google Sheets push (month upsert) | `push_to_sheets` |
+| `sheets.py` | Google Sheets push (month upsert) + read-back for history import | `push_to_sheets`, `fetch_rows_by_month` |
+| `identity.py` | Position-independent bank-row identity + import reconciliation | `identity_key`, `assign_occurrences`, `reconcile` |
+| `db.py` | Budget app SQLite schema/migrations + small repository | `connect`, `migrate` |
+| `history.py` | One-time load of bank CSVs + sheet/CSV history into the DB | `import_history` |
 | `enrichment/` | Retailer scrapers → cache JSON | `AmazonEnrichmentProvider`, `enrich_target`, `enrich_venmo` |
 | `download/` | Playwright bank CSV downloaders — **unused**: bank bot detection wins; the user downloads manually | `download_chase`, `download_capital_one`, `download_elevations` |
 
@@ -53,6 +56,10 @@ rationale lives in `docs/architecture.md`.
 - **Transaction IDs are deterministic** (`institution|date|merchant|amount|row_ordinal`
   → SHA-256[:12]). Changing any input component breaks dedup against historical
   output — treat the hash recipe as a compatibility boundary.
+  Because the ordinal is a *file position*, the same charge in two overlapping
+  exports gets two IDs (the legacy pipeline double-counted ~$16k this way).
+  The Budget DB uses `identity.py` (`identity_key` + per-file `occurrence`)
+  instead; legacy IDs live on only as aliases in the `legacy_ids` table.
 - **Categorization is AI-primary.** The pipeline applies rules first (stage 5);
   `cli.py` then sends everything still uncategorized to the LLM adapter. Rules
   only carry the full load under `--no-llm`. `match_rules` checks the

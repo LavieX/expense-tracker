@@ -30,7 +30,10 @@ def generate_transaction_id(
     - The same CSV row always produces the same ID (deterministic).
     - Two identical purchases on the same day at the same merchant are
       distinguished by their row ordinal in the source file.
-    - IDs are stable across re-runs and overlapping CSV downloads.
+    - IDs are stable across re-runs of the *same* file. They are NOT stable
+      across overlapping downloads: the ordinal is the row's position in its
+      file, so one charge in two exports gets two IDs. Use
+      ``expense_tracker.identity`` for cross-file identity.
 
     Args:
         institution: Institution key, e.g. "chase", "capital_one".

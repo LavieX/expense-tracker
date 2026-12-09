@@ -68,3 +68,6 @@ config.toml
 
 # Real financial data / ad-hoc report generators
 reports/
+
+# Budget app database
+data/
