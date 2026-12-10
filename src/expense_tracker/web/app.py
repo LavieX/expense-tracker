@@ -1097,6 +1097,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "updated": result.updated,
                 "created": result.created,
                 "kept_user_edits": result.kept_user_edits,
+                "adopted": result.adopted,
                 "warnings": result.warnings,
             }
         )

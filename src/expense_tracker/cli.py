@@ -1289,6 +1289,7 @@ def db_sync(month: str, url: str, local_db: str | None) -> None:
             "updated": result.updated,
             "created": result.created,
             "kept_user_edits": result.kept_user_edits,
+            "adopted": result.adopted,
         }
     else:
         import httpx
@@ -1310,5 +1311,6 @@ def db_sync(month: str, url: str, local_db: str | None) -> None:
     click.echo(
         f"Synced {month}: {len(payload['groups'])} transactions sent; "
         f"{summary['updated']} updated, {summary['created']} created, "
-        f"{summary['kept_user_edits']} left alone (edited in the app)"
+        f"{summary['kept_user_edits']} left alone (edited in the app); "
+        f"{summary.get('adopted', 0)} matched to bank-feed rows"
     )

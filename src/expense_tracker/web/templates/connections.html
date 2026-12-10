@@ -87,7 +87,7 @@ async function openLink(itemId) {
   const data = await resp.json();
   if (!data.link_token) { err.textContent = data.error || 'Could not start Plaid'; return; }
   localStorage.setItem('plaidLinkToken', data.link_token);
-  localStorage.setItem('plaidItem', itemId);
+  localStorage.setItem('plaidItem', itemId || '');
   startLink(data.link_token, itemId, null);
 }
 function startLink(token, itemId, redirect) {
@@ -99,8 +99,13 @@ function startLink(token, itemId, redirect) {
       else { form.action = '/connections/exchange'; form.public_token.value = publicToken; }
       form.submit();
     },
-    onExit: (error) => {
-      if (error) document.getElementById('link-error').textContent = error.display_message || error.error_message || 'Plaid closed with an error';
+    onExit: (error, metadata) => {
+      const msg = error
+        ? (error.display_message || error.error_message || 'Plaid closed with an error')
+        : 'Plaid closed before the connection finished, so nothing was connected. '
+          + 'Try again and continue through to the final "Success" screen.';
+      document.getElementById('link-error').textContent = msg;
+      console.log('plaid exit', error, metadata);
     },
   };
   if (redirect) config.receivedRedirectUri = redirect;

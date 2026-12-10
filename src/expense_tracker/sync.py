@@ -24,6 +24,7 @@ from expense_tracker.identity import KeyedTransaction, amount_to_cents, assign_o
 from expense_tracker.models import AppConfig, Transaction
 from expense_tracker.parsers import get_parser
 from expense_tracker.pipeline import _discover_csv_files
+from expense_tracker.plaid import adopt_csv_identity, find_plaid_row_for_csv
 
 _TRUE = {"true", "1", "yes"}
 
@@ -117,13 +118,31 @@ class SyncResult:
         created: Bank rows created (not yet uploaded to the app).
         kept_user_edits: Bank rows left alone because someone edited them
             in the app.
+        adopted: Bank-feed rows recognized as this month's rows and re-keyed
+            to their CSV identity (also counted in ``updated`` or
+            ``kept_user_edits``).
         warnings: Problems with individual groups.
     """
 
     updated: int = 0
     created: int = 0
+    adopted: int = 0
     kept_user_edits: int = 0
     warnings: list[str] = field(default_factory=list)
+
+
+def _keyed(bank: dict) -> KeyedTransaction:
+    """Rebuild the keyed bank transaction a payload group describes."""
+    txn = Transaction(
+        transaction_id=bank.get("legacy_id", ""),
+        date=date.fromisoformat(bank["txn_date"]),
+        merchant=bank["merchant"],
+        description=bank.get("description", ""),
+        amount=Decimal(bank["amount_cents"]) / 100,
+        institution=bank["institution"],
+        account=bank["account"],
+    )
+    return KeyedTransaction(txn, bank["identity_key"], int(bank["occurrence"]))
 
 
 def apply_payload(conn: sqlite3.Connection, payload: dict, username: str | None) -> SyncResult:
@@ -141,6 +160,7 @@ def apply_payload(conn: sqlite3.Connection, payload: dict, username: str | None)
         A :class:`SyncResult`.
     """
     result = SyncResult()
+    claimed: set[int] = set()
     with conn:
         import_id = db.create_import(
             conn, "cli", f"sync {payload.get('month', '')}", None, username
@@ -151,22 +171,23 @@ def apply_payload(conn: sqlite3.Connection, payload: dict, username: str | None)
             bank_id = db.bank_txn_id_for(conn, bank["identity_key"], int(bank["occurrence"]))
             if bank_id is None:
                 bank_id = db.bank_txn_for_legacy(conn, bank.get("legacy_id", ""))
+            keyed = _keyed(bank)
             if bank_id is None:
-                txn = Transaction(
-                    transaction_id=bank.get("legacy_id", ""),
-                    date=date.fromisoformat(bank["txn_date"]),
-                    merchant=bank["merchant"],
-                    description=bank.get("description", ""),
-                    amount=Decimal(bank["amount_cents"]) / 100,
-                    institution=bank["institution"],
-                    account=bank["account"],
-                )
-                bank_id = db.insert_bank_transaction(
+                # A bank feed may already have created this row under its own text.
+                bank_id = find_plaid_row_for_csv(
                     conn,
-                    KeyedTransaction(txn, bank["identity_key"], int(bank["occurrence"])),
-                    import_id,
-                    status="active",
+                    bank["institution"],
+                    bank["account"],
+                    keyed.transaction.date,
+                    int(bank["amount_cents"]),
+                    claimed,
                 )
+                if bank_id is not None:
+                    claimed.add(bank_id)
+                    adopt_csv_identity(conn, bank_id, keyed, import_id)
+                    result.adopted += 1
+            if bank_id is None:
+                bank_id = db.insert_bank_transaction(conn, keyed, import_id, status="active")
                 result.created += 1
             else:
                 edited = conn.execute(

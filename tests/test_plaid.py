@@ -276,6 +276,66 @@ def test_csv_upload_adopts_plaid_rows(env) -> None:
     assert "new" not in run_apply().counts
 
 
+def test_month_sync_adopts_plaid_rows(env) -> None:
+    """``expense db sync`` attaches enrichment splits to a Plaid-created row."""
+    from expense_tracker.sync import apply_payload
+
+    conn, client, fake, _config, account, run_apply = env
+    conn.execute("UPDATE plaid_items SET live = 1")
+    conn.commit()
+    fake.syncs = [_page(added=[_txn("p_amz", "2026-01-24", "AMAZON MKTPL*AB12", 30.00)])]
+    plaid.fetch_item(conn, client, "item-1")
+    run_apply()
+    before = conn.execute("SELECT COUNT(*) FROM bank_transactions").fetchone()[0]
+
+    bank = {
+        "identity_key": "csvkey0000000001",
+        "occurrence": 1,
+        "legacy_id": "legacy-amz-1",
+        "txn_date": "2026-01-23",
+        "merchant": "AMAZON MKTPL*AB12CD",
+        "description": "",
+        "amount_cents": -3000,
+        "institution": account.institution,
+        "account": account.name,
+    }
+    items = [
+        {
+            "seq": 1,
+            "merchant": "Amazon",
+            "description": "Socks",
+            "amount_cents": -1000,
+            "category": "Shopping",
+            "subcategory": "Clothing",
+        },
+        {
+            "seq": 2,
+            "merchant": "Amazon",
+            "description": "Pans",
+            "amount_cents": -2000,
+            "category": "Shopping",
+            "subcategory": "Home",
+        },
+    ]
+    payload = {"month": "2026-01", "groups": [{"bank": bank, "items": items}]}
+    result = apply_payload(conn, payload, "lavie")
+    assert (result.created, result.updated, result.adopted) == (0, 1, 1)
+    assert conn.execute("SELECT COUNT(*) FROM bank_transactions").fetchone()[0] == before
+    bank_id = db.bank_txn_id_for(conn, "csvkey0000000001", 1)
+    assert bank_id is not None
+    descs = [
+        r[0]
+        for r in conn.execute(
+            "SELECT description FROM line_items WHERE bank_txn_id = ? ORDER BY seq", (bank_id,)
+        )
+    ]
+    assert descs == ["Socks", "Pans"]
+    # Re-running the sync finds it by identity now; Plaid doesn't re-add it.
+    again = apply_payload(conn, payload, "lavie")
+    assert (again.created, again.adopted) == (0, 0)
+    assert "new" not in run_apply().counts
+
+
 def test_link_token_and_disconnect(env) -> None:
     conn, client, fake, *_ = env
     assert client.link_token("lavie") == "link-sandbox-1"
