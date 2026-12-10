@@ -1697,25 +1697,13 @@ def _scrape_current_page_orders(
 
         for order in orders_needing_prices:
             _scrape_detail_page_prices(page, order, auth_dir)
-            # Navigate back to the order list page before the next order.
-            try:
-                page.goto(list_page_url, wait_until="networkidle")
-                time.sleep(1)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to navigate back to order list after order %s: %s",
-                    order.order_id,
-                    exc,
-                )
-                # Try one more time with a fresh goto.
-                try:
-                    page.goto(
-                        "https://www.target.com/orders",
-                        wait_until="networkidle",
-                    )
-                    time.sleep(2)
-                except Exception:
-                    pass
+        # Return to the order list once (the next tab is clicked there).
+        # Not networkidle: Target's SPA never goes quiet, so it times out.
+        try:
+            page.goto(list_page_url, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_selector(ORDER_CARD_SELECTOR, timeout=20000)
+        except Exception as exc:
+            logger.warning("Could not return to the order list: %s", exc)
 
     return orders, len(order_cards)
 
@@ -1753,7 +1741,9 @@ def _scrape_detail_page_prices(
     time.sleep(DETAIL_PAGE_NAV_DELAY)
 
     try:
-        page.goto(order.detail_url, wait_until="networkidle")
+        # Not networkidle (Target's SPA never goes quiet); the readiness
+        # waits below cover rendering.
+        page.goto(order.detail_url, wait_until="domcontentloaded", timeout=60000)
     except Exception as exc:
         logger.warning(
             "Failed to navigate to detail page for order %s: %s",

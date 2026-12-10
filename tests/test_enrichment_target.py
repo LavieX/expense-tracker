@@ -1238,3 +1238,20 @@ class TestRequeryAfterCaptcha:
         from expense_tracker.enrichment.target import _requery_after_captcha
 
         assert _requery_after_captcha(self._Page(fail=True), "#tab") is None
+
+
+def test_detail_page_does_not_wait_for_networkidle(tmp_path: Path) -> None:
+    """Target's SPA never goes network-idle, so detail pages load on DOM content."""
+    from expense_tracker.enrichment import target
+
+    page = MagicMock()
+    page.goto.side_effect = TimeoutError("stop here")
+    order = target.TargetOrder(
+        order_id="1",
+        order_date=date(2026, 12, 1),
+        order_total=Decimal("5.00"),
+        detail_url="https://www.target.com/orders/stores/1",
+    )
+    with patch.object(target.time, "sleep"):
+        target._scrape_detail_page_prices(page, order, tmp_path)
+    assert page.goto.call_args.kwargs["wait_until"] == "domcontentloaded"
