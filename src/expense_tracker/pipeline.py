@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from expense_tracker.enrichment.cache import spread_adjustments
 from expense_tracker.models import (
     AppConfig,
     MerchantRule,
@@ -450,7 +451,7 @@ def _enrich(
             continue
 
         # Expect data to be a dict with an "items" list
-        items = data.get("items", [])
+        items = spread_adjustments(list(data.get("items", [])))
         if not items:
             result.append(txn)
             continue

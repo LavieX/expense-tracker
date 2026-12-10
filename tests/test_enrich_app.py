@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -132,3 +133,28 @@ def test_bad_since_is_rejected(setup) -> None:
     client, *_ = setup
     resp = client.get("/api/enrich/candidates?since=yesterday", headers=HEADERS)
     assert resp.status_code == 400
+
+
+def test_tax_line_is_spread_over_items() -> None:
+    from expense_tracker.enrichment.cache import spread_adjustments
+
+    items = [
+        {"description": "Paper towels", "amount": "-20.00"},
+        {"description": "Bananas", "amount": "-5.00"},
+        {"description": "Gift card refund", "amount": "3.00"},
+        {"description": "Sales tax and adjustments", "amount": "-2.01"},
+    ]
+    spread = spread_adjustments(items)
+    assert [i["description"] for i in spread] == ["Paper towels", "Bananas", "Gift card refund"]
+    assert [i["amount"] for i in spread] == ["-21.61", "-5.40", "3.00"]
+    total = sum(Decimal(i["amount"]) for i in spread)
+    assert total == sum(Decimal(i["amount"]) for i in items)
+
+    # Nothing priced to spread over ($0 items): leave the line alone.
+    unpriced = [
+        {"description": "Thing", "amount": "0"},
+        {"description": "Sales tax and adjustments", "amount": "-9.99"},
+    ]
+    assert spread_adjustments(unpriced) == unpriced
+    plain = [{"description": "Thing", "amount": "-1.00"}]
+    assert spread_adjustments(plain) is plain

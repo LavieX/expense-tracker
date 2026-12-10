@@ -30,6 +30,7 @@ from pathlib import Path
 
 from expense_tracker import db
 from expense_tracker.categorizer import _is_generic_category, match_rules
+from expense_tracker.enrichment.cache import spread_adjustments
 from expense_tracker.models import MerchantRule
 
 UNCATEGORIZED = "Uncategorized"
@@ -164,7 +165,7 @@ def collect_groups(cands: list[dict], cache_dir: Path) -> tuple[list[dict], list
                         (Decimal(str(i.get("amount", "0"))) * 100).to_integral_value()
                     ),
                 }
-                for i in data.get("items", [])
+                for i in spread_adjustments(list(data.get("items", [])))
             ]
         except (OSError, ValueError, InvalidOperation) as exc:
             warnings.append(f"{c['txn_date']} {c['merchant']}: unreadable cache ({exc})")
