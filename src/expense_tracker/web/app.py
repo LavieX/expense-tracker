@@ -373,7 +373,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         page: int = 1,
     ):
         f = queries.TxnFilter(
-            month=month or None,
+            # A malformed month would match nothing; drop it rather than 500.
+            month=month if month and valid_month(month) == month else None,
             category=category or None,
             subcategory=subcategory,
             account=account or None,
@@ -385,13 +386,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         rows, total = queries.list_line_items(conn, f)
         accounts = [r[0] for r in conn.execute("SELECT DISTINCT account FROM bank_transactions")]
-        net = conn.execute(
-            "SELECT COALESCE(SUM(li.amount_cents), 0) FROM line_items li "
-            "JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE b.status = 'active' "
-            + ("AND substr(b.txn_date, 1, 7) = ? " if f.month else "")
-            + ("AND li.category = ? " if f.category else ""),
-            [p for p in (f.month, f.category) if p],
-        ).fetchone()[0]
+        filtered = any(
+            (f.month, f.category, f.subcategory, f.account, f.search, f.import_id, f.uncategorized)
+        )
         return render(
             request,
             "transactions.html",
@@ -403,7 +400,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             choices=category_choices(),
             pages=(total + f.per_page - 1) // f.per_page,
             months=list(reversed(queries.data_months(conn))),
-            net=net,
+            spent=queries.spent_for_filter(conn, f),
+            filtered=filtered,
             llm_enabled=settings.llm == "claude",
         )
 

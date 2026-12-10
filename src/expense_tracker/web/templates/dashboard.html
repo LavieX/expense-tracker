@@ -32,7 +32,7 @@
       {% set pct = (s.spent / s.available * 100) if s.available > 0 else (100 if s.spent > 0 else 0) %}
       {% set cls = 'bad' if s.remaining < 0 else ('warn' if pct > progress*100 + 10 else '') %}
       <tr>
-        <td><a href="/reports/category/{{ s.category|urlencode }}">{{ s.category }}</a>
+        <td><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.category }}</a>
           {% if s.rollover %}<span class="chip" title="Underspend rolls over">↻</span>{% endif %}
           {% if s.carried_in < 0 %}<div class="small bad">{{ s.carried_in|money0 }} overspend carried in</div>
           {% elif s.carried_in > 0 %}<div class="small good">+{{ s.carried_in|money0 }} rolled over</div>{% endif %}
@@ -52,7 +52,7 @@
   <h2>Unbudgeted spending</h2>
   <table><tbody>
   {% for s in unbudgeted %}
-    <tr><td><a href="/reports/category/{{ s.category|urlencode }}">{{ s.category }}</a></td>
+    <tr><td><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.category }}</a></td>
       <td class="num"><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.spent|money0 }}</a></td></tr>
   {% endfor %}
   </tbody></table>

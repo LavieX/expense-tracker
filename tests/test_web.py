@@ -243,3 +243,65 @@ def test_transfers_are_not_spending(client: TestClient, settings: Settings) -> N
     after = sum(queries.spent_by_month_category(conn, month, month).values())
     assert after == before + amount  # its (negative) spend no longer counts
     assert client.get(f"/transactions?month={month}").text.count(f'id="item-{item_id}"') == 1
+
+
+def test_budget_category_drills_down_to_that_months_transactions(
+    client: TestClient, settings: Settings
+) -> None:
+    """Budget category -> that month's line items, totalled exactly like the budget page."""
+    from expense_tracker.web import queries
+    from expense_tracker.web.app import money
+
+    client.post("/imports/commit", data={"token": _upload(client)})
+    settings.today = date(2026, 3, 5)  # January is now a past month, not month-to-date
+    conn = db.connect(settings.db_path)
+    ids = dict(
+        conn.execute(
+            "SELECT b.merchant, li.id FROM line_items li "
+            "JOIN bank_transactions b ON b.id = li.bank_txn_id"
+        ).fetchall()
+    )
+
+    def set_item(merchant_prefix: str, sub: str) -> int:
+        item = next(v for k, v in ids.items() if k.upper().startswith(merchant_prefix))
+        conn.execute(
+            "UPDATE line_items SET category = 'Miscellaneous', subcategory = ? WHERE id = ?",
+            (sub, item),
+        )
+        return item
+
+    fee = set_item("CHIPOTLE", "Fees")  # -12.50, counts
+    refund = set_item("AMAZON", "Fees")  # +25.99 refund, reduces spend
+    transfer = set_item("KING", "Transfers")  # listed but never counts as spending
+    later = set_item("STARBUCKS", "Fees")  # moved to February: not in January
+    conn.execute(
+        "UPDATE bank_transactions SET txn_date = '2026-02-03' "
+        "WHERE id = (SELECT bank_txn_id FROM line_items WHERE id = ?)",
+        (later,),
+    )
+    conn.commit()
+
+    expected = queries.budget_status(conn, "2026-01", ["Miscellaneous"])["Miscellaneous"].spent
+    assert expected == 1250 - 2599
+
+    budgets = client.get("/budgets?month=2026-01").text
+    drill = "/transactions?month=2026-01&amp;category=Miscellaneous"
+    assert f'href="{drill}"' in budgets
+    assert "/reports/category/Miscellaneous" not in budgets
+    dashboard = client.get("/?month=2026-01").text
+    assert 'href="/transactions?month=2026-01&category=Miscellaneous"' in dashboard
+
+    page = client.get(drill.replace("&amp;", "&"))
+    assert page.status_code == 200
+    assert "Miscellaneous · Jan 2026" in page.text
+    assert f'<strong id="filter-spent">{money(expected)}</strong>' in page.text
+    for item in (fee, refund, transfer):
+        assert f'id="item-{item}"' in page.text
+    assert f'id="item-{later}"' not in page.text
+
+    sub = client.get("/transactions?month=2026-01&category=Miscellaneous&subcategory=Fees")
+    assert "Miscellaneous: Fees · Jan 2026" in sub.text
+    assert f'<strong id="filter-spent">{money(expected)}</strong>' in sub.text
+    assert f'id="item-{transfer}"' not in sub.text
+
+    assert client.get("/transactions?month=2026-13").status_code == 200

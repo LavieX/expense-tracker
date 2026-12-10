@@ -201,9 +201,9 @@ class TxnFilter:
     per_page: int = 100
 
 
-def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite3.Row], int]:
-    """Line items matching *f*, newest first, plus the total match count."""
-    where = ["1=1"] if f.include_inactive else ["b.status = 'active'"]
+def _filter_where(f: TxnFilter) -> tuple[list[str], list]:
+    """SQL conditions and params for *f* (without the status condition)."""
+    where: list[str] = []
     params: list = []
     if f.month:
         where.append("substr(b.txn_date, 1, 7) = ?")
@@ -226,6 +226,28 @@ def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite
         where.append("(b.merchant LIKE ? OR li.description LIKE ? OR li.merchant LIKE ?)")
         like = f"%{f.search}%"
         params.extend([like, like, like])
+    return where, params
+
+
+def spent_for_filter(conn: sqlite3.Connection, f: TxnFilter) -> int:
+    """Net spending (cents, expenses positive) of the line items matching *f*.
+
+    Counted exactly like the budget and report totals (:data:`ACTIVE_ITEMS`):
+    only active bank transactions, and Miscellaneous:Transfers left out, even
+    when *f* lists excluded rows or transfers. So the drill-down from a budget
+    category/month shows the same total as the budget page.
+    """
+    where, params = _filter_where(f)
+    extra = "".join(f" AND {w}" for w in where)
+    row = conn.execute(f"SELECT COALESCE(-SUM(li.amount_cents), 0) {ACTIVE_ITEMS}{extra}", params)
+    return int(row.fetchone()[0])
+
+
+def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite3.Row], int]:
+    """Line items matching *f*, newest first, plus the total match count."""
+    conditions, params = _filter_where(f)
+    where = ["1=1"] if f.include_inactive else ["b.status = 'active'"]
+    where.extend(conditions)
     clause = " AND ".join(where)
     base = "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE " + clause
     total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]

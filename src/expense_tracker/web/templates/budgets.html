@@ -13,15 +13,16 @@
     <button type="button" class="secondary" data-fill="last">last month</button>
   </p>
   <table>
-    <thead><tr><th>Category</th><th class="num">Budget</th><th>Roll over</th><th class="num">Carried in</th><th class="num">Spent so far</th><th class="num">Last month</th><th class="num">3-mo avg</th><th class="num">6-mo avg</th><th class="num">12-mo avg</th></tr></thead>
+    <thead><tr><th>Category</th><th class="num">Budget</th><th>Roll over</th><th class="num">Carried in</th><th class="num">Spent</th><th class="num">Last month</th><th class="num">3-mo avg</th><th class="num">6-mo avg</th><th class="num">12-mo avg</th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr data-last="{{ (r.last/100)|round|int if r.last > 0 else 0 }}" data-avg3="{{ (r.avg3/100)|int }}" data-avg6="{{ (r.avg6/100)|int }}" data-avg12="{{ (r.avg12/100)|int }}">
-        <td><a href="/reports/category/{{ r.category|urlencode }}">{{ r.category }}</a></td>
+        {% set drill = '/transactions?month=' ~ month ~ '&category=' ~ (r.category|urlencode) %}
+        <td><a href="{{ drill }}" title="{{ r.category }} transactions in {{ month|month_label }}">{{ r.category }}</a></td>
         <td class="num"><input class="money-input" name="budget::{{ r.category }}" inputmode="decimal" value="{{ '%.0f'|format(r.budget/100) if r.budget is not none else '' }}" placeholder="—"></td>
         <td><input type="checkbox" name="rollover::{{ r.category }}" {{ 'checked' if r.rollover }} aria-label="Roll over {{ r.category }}"></td>
         <td class="num {{ 'bad' if r.carried_in < 0 else ('good' if r.carried_in > 0) }}">{{ r.carried_in|money0 if r.carried_in else '' }}</td>
-        <td class="num">{{ r.spent|money0 }}</td>
+        <td class="num"><a href="{{ drill }}">{{ r.spent|money0 }}</a></td>
         <td class="num muted">{{ r.last|money0 }}</td>
         <td class="num muted">{{ r.avg3|money0 }}</td>
         <td class="num muted">{{ r.avg6|money0 }}</td>

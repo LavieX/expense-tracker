@@ -157,7 +157,11 @@ Unbudgeted spending shows in its own bucket so nothing disappears.
   rollover balances.
 - **Trends:** category and merchant history (12–24 months), YTD vs budget.
 - **Transactions:** filter/search, inline recategorize (optionally "always
-  do this" → creates a rule), split view for enriched orders.
+  do this" → creates a rule), split view for enriched orders. Clicking a
+  category on the Budgets page or dashboard drills down to
+  `/transactions?month=YYYY-MM&category=…[&subcategory=…]`: that month's line
+  items, with a "spent" total counted exactly like the budget (active rows,
+  refunds net, Miscellaneous:Transfers excluded).
 - The existing PDF monthly report can be generated from the DB.
 
 ## Deployment

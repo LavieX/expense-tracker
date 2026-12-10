@@ -1,7 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Transactions{% endblock %}
 {% block content %}
+{% if f.category or f.month %}
+<h1>{% if f.category %}{{ f.category }}{% if f.subcategory %}: {{ f.subcategory }}{% endif %}{% else %}Transactions{% endif %}{% if f.month %} · {{ f.month|month_label }}{% endif %}</h1>
+<p class="small"><a href="/transactions">Clear filters</a>{% if f.category and f.month %} · <a href="/budgets?month={{ f.month }}">Budgets for {{ f.month|month_label }}</a> · <a href="/reports/category/{{ f.category|urlencode }}">{{ f.category }} trend</a>{% endif %}</p>
+{% else %}
 <h1>Transactions</h1>
+{% endif %}
 <form class="filters" method="get" action="/transactions">
   <input type="search" name="q" value="{{ q }}" placeholder="Search merchant or item">
   <select name="month"><option value="">All months</option>
@@ -14,9 +19,10 @@
   <label class="small"><input type="checkbox" name="uncategorized" value="1" {{ 'checked' if f.uncategorized }}> needs category</label>
   <label class="small"><input type="checkbox" name="all" value="1" {{ 'checked' if f.include_inactive }}> include excluded</label>
   <button>Filter</button>
-  {% if f.subcategory %}<input type="hidden" name="subcategory" value="{{ f.subcategory }}"><span class="chip">{{ f.subcategory }}</span>{% endif %}
+  {% if f.subcategory %}<input type="hidden" name="subcategory" value="{{ f.subcategory }}"><span class="chip">{{ f.subcategory }} <a href="{{ request.url.remove_query_params(['subcategory', 'page']) }}" title="Clear subcategory" aria-label="Clear subcategory">×</a></span>{% endif %}
 </form>
-<p class="muted small">{{ total }} line item(s){% if f.month or f.category %} · net {{ net|money }}{% endif %}
+<p class="muted small">{{ total }} line item(s){% if filtered %} · spent <strong id="filter-spent">{{ spent|money }}</strong>
+  <span title="Counted like budgets: refunds reduce it; excluded rows and Miscellaneous: Transfers don't count">(as budgeted)</span>{% endif %}
   {% if llm_enabled %} ·
   <form class="inline" method="post" action="/transactions/categorize-ai"><button class="secondary" title="Send uncategorized items to Claude">Categorize uncategorized with AI</button></form>{% endif %}</p>
 <div class="panel scroll">
