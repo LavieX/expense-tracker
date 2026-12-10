@@ -259,12 +259,31 @@ def learn(original: str, corrected: str, verbose: bool) -> None:
 
 
 @cli.command()
-@click.option("--month", required=True, help="Target month in YYYY-MM format.")
+@click.option(
+    "--month",
+    default=None,
+    help="Legacy: enrich a month of local bank CSVs (YYYY-MM). Without it, enrich the "
+    "Budget app's transactions to date.",
+)
 @click.option(
     "--source",
-    required=True,
-    type=click.Choice(["amazon", "target", "venmo"], case_sensitive=False),
-    help="Enrichment source to scrape (amazon, target, or venmo).",
+    default="all",
+    show_default=True,
+    type=click.Choice(["all", "amazon", "target", "venmo"], case_sensitive=False),
+    help="Enrichment source to scrape.",
+)
+@click.option(
+    "--since",
+    default=None,
+    help="App mode: earliest date to consider (YYYY-MM-DD). Default: 60 days ago; only "
+    "months that still have un-itemized rows are scraped.",
+)
+@click.option(
+    "--url",
+    default="http://budget.lab",
+    show_default=True,
+    envvar="BUDGET_URL",
+    help="App mode: Budget app base URL (needs BUDGET_API_TOKEN).",
 )
 @click.option("--headless", is_flag=True, default=False, help="Run browser in headless mode.")
 @click.option(
@@ -284,22 +303,34 @@ def learn(original: str, corrected: str, verbose: bool) -> None:
 @click.option("--verbose", is_flag=True, default=False, help="Detailed progress output.")
 @click.option("--debug", is_flag=True, default=False, help="Developer-level diagnostics.")
 def enrich(
-    month: str,
+    month: str | None,
     source: str,
+    since: str | None,
+    url: str,
     headless: bool,
     amazon_account_labels: tuple[str, ...],
     venmo_account_labels: tuple[str, ...],
     verbose: bool,
     debug: bool,
 ) -> None:
-    """Scrape retailer order history and match to bank transactions."""
+    """Scrape retailer order history and split bank transactions into items.
+
+    By default this enriches the Budget app's own transactions (from bank
+    feeds and uploads) up to today and sends the item lines to the app; run
+    it whenever you like. ``--month`` keeps the old local-CSV behaviour for
+    ``expense process``.
+    """
     _configure_logging(verbose, debug)
 
-    try:
-        month = _validate_month(month)
-    except click.BadParameter as exc:
-        click.echo(f"Error: {exc.format_message()}", err=True)
-        sys.exit(1)
+    if month is not None:
+        try:
+            month = _validate_month(month)
+        except click.BadParameter as exc:
+            click.echo(f"Error: {exc.format_message()}", err=True)
+            sys.exit(1)
+        if source.lower() == "all":
+            click.echo("Error: --month needs a single --source", err=True)
+            sys.exit(1)
 
     root = Path.cwd()
 
@@ -318,7 +349,19 @@ def enrich(
         click.echo(f"Error loading configuration: {exc}", err=True)
         sys.exit(1)
 
-    cache_dir = root / config.enrichment_cache_dir
+    if month is None:
+        _enrich_app(
+            source,
+            since,
+            url,
+            root,
+            config,
+            headless,
+            amazon_account_labels,
+            venmo_account_labels,
+            verbose,
+        )
+        return
 
     # Build transaction list from pipeline parse stage for matching
     from expense_tracker.pipeline import run as pipeline_run
@@ -360,6 +403,143 @@ def enrich(
     if verbose:
         click.echo(f"Found {len(txn_dicts)} non-transfer transactions for {month}")
 
+    _run_enrich_source(
+        source,
+        month,
+        txn_dicts,
+        root,
+        config,
+        headless,
+        amazon_account_labels,
+        venmo_account_labels,
+        verbose,
+    )
+
+
+API_TOKEN_FILE = Path.home() / ".config" / "expense-tracker" / "api-token"
+
+
+def _api_token() -> str:
+    """Budget app API token: ``BUDGET_API_TOKEN``, else ``~/.config/expense-tracker/api-token``."""
+    import os
+
+    token = os.environ.get("BUDGET_API_TOKEN", "").strip()
+    if not token and API_TOKEN_FILE.is_file():
+        token = API_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    if not token:
+        click.echo(
+            f"Error: set BUDGET_API_TOKEN or put the token in {API_TOKEN_FILE} "
+            "(it's BUDGET_API_TOKEN in /opt/budget/.env on the server)",
+            err=True,
+        )
+        sys.exit(1)
+    return token
+
+
+def _enrich_app(
+    source: str,
+    since: str | None,
+    url: str,
+    root: Path,
+    config,
+    headless: bool,
+    amazon_account_labels: tuple[str, ...],
+    venmo_account_labels: tuple[str, ...],
+    verbose: bool,
+) -> None:
+    """Enrich the Budget app's transactions to date (see ``enrich_app``)."""
+    import getpass
+    from datetime import date as date_cls
+    from datetime import timedelta
+
+    import httpx
+
+    from expense_tracker import enrich_app
+
+    token = _api_token()
+    try:
+        start = date_cls.fromisoformat(since) if since else date_cls.today() - timedelta(days=60)
+    except ValueError:
+        click.echo("Error: --since must be YYYY-MM-DD", err=True)
+        sys.exit(1)
+    headers = {"Authorization": f"Bearer {token}", "X-Budget-User": getpass.getuser()}
+    base = url.rstrip("/")
+    try:
+        resp = httpx.get(
+            f"{base}/api/enrich/candidates",
+            params={"since": start.isoformat()},
+            headers=headers,
+            timeout=60,
+        )
+    except httpx.HTTPError as exc:
+        click.echo(f"Error: could not reach {base}: {exc}", err=True)
+        sys.exit(1)
+    if resp.status_code != 200:
+        click.echo(f"Error: {resp.status_code} {resp.text[:200]}", err=True)
+        sys.exit(1)
+    cands = resp.json()["candidates"]
+
+    sources = ["amazon", "target", "venmo"] if source.lower() == "all" else [source.lower()]
+    for name in sources:
+        retailer = name.title()
+        months = enrich_app.months_to_scrape(cands, retailer)
+        if not months:
+            click.echo(f"{retailer}: nothing new to itemize since {start.isoformat()}")
+            continue
+        for month in months:
+            click.echo(f"{retailer}: scraping {month} ...")
+            try:
+                _run_enrich_source(
+                    name,
+                    month,
+                    enrich_app.provider_transactions(cands, month),
+                    root,
+                    config,
+                    headless,
+                    amazon_account_labels,
+                    venmo_account_labels,
+                    verbose,
+                )
+            except SystemExit:
+                click.echo(f"{retailer} {month}: failed; continuing", err=True)
+
+    groups, warnings = enrich_app.collect_groups(cands, root / config.enrichment_cache_dir)
+    for warning in warnings:
+        click.echo(f"Warning: {warning}", err=True)
+    if not groups:
+        click.echo("No new item detail to send to the app.")
+        return
+    resp = httpx.post(f"{base}/api/enrich", json={"groups": groups}, headers=headers, timeout=120)
+    if resp.status_code != 200:
+        click.echo(f"Error: {resp.status_code} {resp.text[:200]}", err=True)
+        sys.exit(1)
+    out = resp.json()
+    click.echo(
+        f"Sent to app: {out['split']} transactions split into {out['items']} items "
+        f"({out['categorized']} categorized by rules"
+        + ("; AI is categorizing the rest" if out.get("llm_started") else "")
+        + f"); {out['skipped']} skipped"
+    )
+    for warning in out.get("warnings", []):
+        click.echo(f"Warning: {warning}", err=True)
+
+
+def _run_enrich_source(
+    source: str,
+    month: str,
+    txn_dicts: list[dict],
+    root: Path,
+    config,
+    headless: bool,
+    amazon_account_labels: tuple[str, ...],
+    venmo_account_labels: tuple[str, ...],
+    verbose: bool,
+) -> None:
+    """Scrape one retailer for *month* and write cache files for *txn_dicts*.
+
+    Exits with status 1 on errors (callers that loop catch ``SystemExit``).
+    """
+    cache_dir = root / config.enrichment_cache_dir
     source_lower = source.lower()
 
     if source_lower == "target":
@@ -1258,7 +1438,6 @@ def db_sync(month: str, url: str, local_db: str | None) -> None:
     Needs BUDGET_API_TOKEN in the environment when posting to the app.
     """
     import getpass
-    import os
 
     from expense_tracker.config import load_config
     from expense_tracker.sync import apply_payload, build_payload
@@ -1294,10 +1473,7 @@ def db_sync(month: str, url: str, local_db: str | None) -> None:
     else:
         import httpx
 
-        token = os.environ.get("BUDGET_API_TOKEN", "")
-        if not token:
-            click.echo("Error: set BUDGET_API_TOKEN (see deploy/.env on the server)", err=True)
-            sys.exit(1)
+        token = _api_token()
         resp = httpx.post(
             f"{url.rstrip('/')}/api/sync",
             json=payload,

@@ -699,15 +699,17 @@ class TestEnrichCommand:
         assert "--headless" in result.output
         assert "target" in result.output.lower()
 
-    def test_enrich_missing_month(self, runner: CliRunner):
-        """Enrich without --month fails."""
+    def test_enrich_without_month_needs_app_token(self, runner: CliRunner) -> None:
+        """Without --month, enrich works from the Budget app and needs its API token."""
         result = runner.invoke(cli, ["enrich", "--source", "target"])
         assert result.exit_code != 0
+        assert "BUDGET_API_TOKEN" in result.output
 
     def test_enrich_missing_source(self, runner: CliRunner):
-        """Enrich without --source fails."""
+        """--month (local CSV mode) needs a single --source."""
         result = runner.invoke(cli, ["enrich", "--month", "2026-01"])
         assert result.exit_code != 0
+        assert "single --source" in result.output
 
     def test_enrich_invalid_source(self, runner: CliRunner):
         """Enrich with unknown source fails."""

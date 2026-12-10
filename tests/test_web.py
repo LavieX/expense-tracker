@@ -305,3 +305,34 @@ def test_budget_category_drills_down_to_that_months_transactions(
     assert f'id="item-{transfer}"' not in sub.text
 
     assert client.get("/transactions?month=2026-13").status_code == 200
+
+
+def test_ago() -> None:
+    from datetime import UTC, datetime
+
+    from expense_tracker.web.app import ago
+
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    assert ago("2026-12-10T11:59:30+00:00", now) == "just now"
+    assert ago("2026-12-10T11:45:00+00:00", now) == "15 min ago"
+    assert ago("2026-12-10T09:00:00+00:00", now) == "3 h ago"
+    assert ago("2026-12-08T12:00:00+00:00", now) == "2 days ago"
+    assert ago("garbage", now) == "garbage"
+
+
+def test_ai_status_on_transactions_page(settings: Settings) -> None:
+    """The AI button shows how many items it would send and the last run's result."""
+    import dataclasses
+
+    # Only renders pages; nothing here starts a run (no upload, no button click).
+    app = create_app(dataclasses.replace(settings, llm="claude"))
+    conn = db.connect(settings.db_path)
+    create_user(conn, "lavie", "Lavie", "correct horse")
+    with conn:
+        db.audit(conn, "lavie", "llm-categorize", "36 line items")
+    conn.close()
+    client = TestClient(app)
+    client.post("/login", data={"username": "lavie", "password": "correct horse", "next": "/"})
+    page = client.get("/transactions").text
+    assert re.search(r"Categorize \d+ uncategorized with AI", page)
+    assert "Last AI run just now: 36 line items" in page

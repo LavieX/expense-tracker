@@ -740,10 +740,11 @@ class TestEnrichCLI:
         assert "--source" in result.output
         assert "--verbose" in result.output
 
-    def test_enrich_missing_month(self, runner: CliRunner) -> None:
-        """expense enrich without --month fails."""
+    def test_enrich_without_month_needs_app_token(self, runner: CliRunner) -> None:
+        """Without --month, enrich works from the Budget app and needs its API token."""
         result = runner.invoke(cli, ["enrich", "--source", "amazon"])
         assert result.exit_code != 0
+        assert "BUDGET_API_TOKEN" in result.output
 
     def test_enrich_invalid_month(self, runner: CliRunner) -> None:
         """expense enrich with invalid month format fails."""

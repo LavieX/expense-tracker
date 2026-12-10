@@ -9,6 +9,7 @@ which string annotations would break.
 """
 
 import calendar
+import contextlib
 import logging
 import os
 import secrets
@@ -17,7 +18,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated
@@ -126,6 +127,24 @@ def money0(cents: int | None) -> str:
     return f"{sign}${abs(cents) / 100:,.0f}"
 
 
+def ago(iso: str, now: datetime | None = None) -> str:
+    """Render an ISO timestamp as ``just now`` / ``5 min ago`` / ``3 h ago`` / ``2 days ago``."""
+    try:
+        then = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return str(iso)
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    seconds = ((now or datetime.now(UTC)) - then).total_seconds()
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    return f"{int(seconds // 86400)} days ago"
+
+
 def parse_dollars(text: str) -> int | None:
     """Parse a dollar amount typed into a form into cents (None if blank)."""
     cleaned = (text or "").strip().replace("$", "").replace(",", "")
@@ -166,6 +185,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     templates.env.filters["money"] = money
     templates.env.filters["money0"] = money0
     templates.env.filters["month_label"] = month_label
+    templates.env.filters["ago"] = ago
     templates.env.globals["add_months"] = add_months
 
     # Ensure schema exists at startup.
@@ -403,6 +423,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             spent=queries.spent_for_filter(conn, f),
             filtered=filtered,
             llm_enabled=settings.llm == "claude",
+            llm_running=llm_lock.locked(),
+            llm_last=conn.execute(
+                "SELECT at, detail FROM audit_log WHERE action IN "
+                "('llm-categorize', 'llm-error') ORDER BY id DESC LIMIT 1"
+            ).fetchone(),
+            uncategorized=conn.execute(
+                "SELECT COUNT(*) FROM line_items li JOIN bank_transactions b "
+                "ON b.id = li.bank_txn_id WHERE b.status = 'active' "
+                "AND li.category = 'Uncategorized'"
+            ).fetchone()[0],
         )
 
     def _row_context(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row:
@@ -483,8 +513,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     def _run_llm(username: str) -> None:
-        if not llm_lock.acquire(blocking=False):
-            return
+        """Categorize pending items; the caller holds ``llm_lock``."""
         try:
             from expense_tracker.llm import ClaudeCodeAdapter
 
@@ -506,13 +535,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     db.audit(conn, username, "llm-categorize", f"{done} line items")
             finally:
                 conn.close()
-        except Exception:  # noqa: BLE001 -- background job must never crash the app
+        except Exception as exc:  # noqa: BLE001 -- background job must never crash the app
             logger.exception("LLM categorization failed")
+            with contextlib.suppress(Exception):
+                conn = db.connect(settings.db_path)
+                with conn:
+                    db.audit(conn, username, "llm-error", str(exc)[:200])
+                conn.close()
         finally:
             llm_lock.release()
 
     def start_llm(username: str) -> bool:
-        if settings.llm != "claude" or llm_lock.locked():
+        if settings.llm != "claude" or not llm_lock.acquire(blocking=False):
             return False
         threading.Thread(target=_run_llm, args=(username,), daemon=True).start()
         return True
@@ -1079,11 +1113,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def plaid_oauth(request: Request, user: User):
         return render(request, "connections_oauth.html")
 
-    @app.post("/api/sync")
-    async def api_sync(request: Request, conn: Conn) -> JSONResponse:
+    def api_authorized(request: Request) -> bool:
         header = request.headers.get("authorization", "")
         token = header.removeprefix("Bearer ").strip()
-        if not settings.api_token or not secrets.compare_digest(token, settings.api_token):
+        return bool(settings.api_token) and secrets.compare_digest(token, settings.api_token)
+
+    @app.get("/api/enrich/candidates")
+    def api_enrich_candidates(
+        request: Request, conn: Conn, since: str = "", until: str = ""
+    ) -> JSONResponse:
+        if not api_authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from expense_tracker import enrich_app
+
+        try:
+            start = date.fromisoformat(since) if since else date.today() - timedelta(days=60)
+            end = date.fromisoformat(until) if until else date.today()
+        except ValueError:
+            return JSONResponse({"error": "dates must be YYYY-MM-DD"}, status_code=400)
+        return JSONResponse({"candidates": enrich_app.candidates(conn, start, end)})
+
+    @app.post("/api/enrich")
+    async def api_enrich(request: Request, conn: Conn) -> JSONResponse:
+        if not api_authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from expense_tracker import enrich_app
+
+        payload = await request.json()
+        user = request.headers.get("x-budget-user") or "enrich"
+        result = enrich_app.apply_enrichment(
+            conn,
+            payload.get("groups", []),
+            ingest.load_app_rules(conn),
+            load_rules(settings.root),
+            user,
+        )
+        llm_started = result.items > result.categorized and start_llm(user)
+        return JSONResponse(
+            {
+                "split": result.split,
+                "items": result.items,
+                "categorized": result.categorized,
+                "skipped": result.skipped,
+                "llm_started": llm_started,
+                "warnings": result.warnings,
+            }
+        )
+
+    @app.post("/api/sync")
+    async def api_sync(request: Request, conn: Conn) -> JSONResponse:
+        if not api_authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         from expense_tracker.sync import apply_payload
 

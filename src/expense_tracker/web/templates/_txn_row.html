@@ -7,8 +7,8 @@
   </td>
   <td class="small muted">{{ r.account }}</td>
   <td class="num {{ 'good' if r.amount_cents > 0 }}">{{ r.amount_cents|money }}</td>
-  <td>
-    {% if editing %}
+  {% if editing %}
+  <td colspan="2">
     <form class="inline" hx-post="/transactions/{{ r.id }}/category" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
       <select name="choice" aria-label="Category" autofocus>
         {% set current = r.category ~ '|' ~ r.subcategory %}
@@ -24,10 +24,17 @@
       <button>Save</button>
       <a href="#" class="small" hx-get="/transactions/{{ r.id }}/row" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">cancel</a>
     </form>
-    {% else %}
-    <a href="#" class="{{ 'warn' if r.category == 'Uncategorized' or not r.subcategory }}" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Change category">{{ r.category }}{% if r.subcategory %}: {{ r.subcategory }}{% endif %}</a>
-    {% endif %}
+    {% if note %}<span class="row-note">{{ note }}</span>{% endif %}
+  </td>
+  {% else %}
+  <td>
+    <a href="#" class="{{ 'warn' if r.category == 'Uncategorized' }}" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Change category">{{ r.category }}</a>
     {% if r.categorized_by == 'user' %}<span class="small tag-user" title="Set by {{ r.updated_by }}">✎</span>{% elif r.categorized_by == 'llm' %}<span class="small tag-llm" title="Categorized by AI">AI</span>{% endif %}
     {% if note %}<span class="row-note">{{ note }}</span>{% endif %}
   </td>
+  <td>
+    {% if r.subcategory %}<a href="#" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Change category">{{ r.subcategory }}</a>
+    {% elif r.category != 'Uncategorized' %}<a href="#" class="warn small" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Missing subcategory">(none)</a>{% endif %}
+  </td>
+  {% endif %}
 </tr>

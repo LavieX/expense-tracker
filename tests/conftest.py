@@ -24,6 +24,23 @@ from expense_tracker.models import (
     generate_transaction_id,
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_budget_app_access(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> None:
+    """Keep tests away from the real Budget app.
+
+    ``expense enrich`` without ``--month`` talks to the app and launches real
+    browsers; without a token it stops before any of that.
+    """
+    import expense_tracker.cli as cli_module
+
+    monkeypatch.delenv("BUDGET_API_TOKEN", raising=False)
+    monkeypatch.setenv("BUDGET_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(
+        cli_module, "API_TOKEN_FILE", tmp_path_factory.mktemp("no-token") / "api-token"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Path constants
 # ---------------------------------------------------------------------------

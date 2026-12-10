@@ -24,13 +24,18 @@
 <p class="muted small">{{ total }} line item(s){% if filtered %} · spent <strong id="filter-spent">{{ spent|money }}</strong>
   <span title="Counted like budgets: refunds reduce it; excluded rows and Miscellaneous: Transfers don't count">(as budgeted)</span>{% endif %}
   {% if llm_enabled %} ·
-  <form class="inline" method="post" action="/transactions/categorize-ai"><button class="secondary" title="Send uncategorized items to Claude">Categorize uncategorized with AI</button></form>{% endif %}</p>
+  {% if llm_running %}<span class="chip" id="llm-status">AI is categorizing… this page refreshes itself</span>
+  <script>setTimeout(() => location.reload(), 8000);</script>
+  {% else %}
+  <form class="inline" method="post" action="/transactions/categorize-ai"><button class="secondary" title="Send uncategorized items to Claude" {{ 'disabled' if not uncategorized }}>Categorize {{ uncategorized }} uncategorized with AI</button></form>
+  {% if llm_last %}<span class="small muted" id="llm-last">Last AI run {{ llm_last.at|ago }}: {{ llm_last.detail }}</span>{% endif %}
+  {% endif %}{% endif %}</p>
 <div class="panel scroll">
 <table>
-  <thead><tr><th>Date</th><th>Merchant</th><th>Account</th><th class="num">Amount</th><th>Category</th></tr></thead>
+  <thead><tr><th>Date</th><th>Merchant</th><th>Account</th><th class="num">Amount</th><th>Category</th><th>Subcategory</th></tr></thead>
   <tbody>
   {% for r in rows %}{% include "_txn_row.html" %}{% else %}
-  <tr><td colspan="5" class="muted">Nothing matches.</td></tr>{% endfor %}
+  <tr><td colspan="6" class="muted">Nothing matches.</td></tr>{% endfor %}
   </tbody>
 </table>
 </div>
