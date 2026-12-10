@@ -3,6 +3,7 @@
   <td>{{ r.bank_merchant }}
     {% if r.seq %}<div class="small muted">{{ r.source or r.merchant }} item: {{ r.description }}</div>{% endif %}
     {% if r.status != 'active' %}<span class="chip excluded">{{ r.status }}</span>{% endif %}
+    {% if r.pending %}<span class="chip" title="Not yet posted by the bank; the amount can still change">pending</span>{% endif %}
   </td>
   <td class="small muted">{{ r.account }}</td>
   <td class="num {{ 'good' if r.amount_cents > 0 }}">{{ r.amount_cents|money }}</td>

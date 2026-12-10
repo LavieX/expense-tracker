@@ -141,6 +141,58 @@ _MIGRATIONS: list[str] = [
 
     CREATE INDEX ix_bank_import ON bank_transactions (import_id);
     """,
+    # 3 -- Plaid bank feeds (see plaid.py)
+    """
+    CREATE TABLE plaid_items (
+        id                INTEGER PRIMARY KEY,
+        item_id           TEXT NOT NULL UNIQUE,
+        access_token      TEXT NOT NULL,
+        institution_id    TEXT,
+        institution_name  TEXT,
+        cursor            TEXT,
+        live              INTEGER NOT NULL DEFAULT 0,
+        created_by        TEXT,
+        created_at        TEXT NOT NULL,
+        last_sync_at      TEXT,
+        last_error        TEXT
+    );
+
+    CREATE TABLE plaid_accounts (
+        account_id   TEXT PRIMARY KEY,
+        item_id      TEXT NOT NULL REFERENCES plaid_items(item_id) ON DELETE CASCADE,
+        name         TEXT NOT NULL DEFAULT '',
+        mask         TEXT NOT NULL DEFAULT '',
+        type         TEXT NOT NULL DEFAULT '',
+        subtype      TEXT NOT NULL DEFAULT '',
+        app_account  TEXT,               -- configured account name; NULL = ignored
+        start_date   TEXT                -- first date Plaid may create rows
+    );
+
+    CREATE TABLE plaid_transactions (
+        transaction_id          TEXT PRIMARY KEY,
+        account_id              TEXT NOT NULL,
+        txn_date                TEXT NOT NULL,   -- authorized date (matches CSVs)
+        posted_date             TEXT NOT NULL,
+        name                    TEXT NOT NULL,
+        merchant_name           TEXT NOT NULL DEFAULT '',
+        amount_cents            INTEGER NOT NULL, -- our sign: negative = spending
+        pending                 INTEGER NOT NULL DEFAULT 0,
+        pending_transaction_id  TEXT,
+        pfc_detailed            TEXT NOT NULL DEFAULT '',
+        removed                 INTEGER NOT NULL DEFAULT 0,
+        bank_txn_id             INTEGER REFERENCES bank_transactions(id) ON DELETE SET NULL,
+        updated_at              TEXT NOT NULL
+    );
+    CREATE INDEX ix_plaid_txn_bank ON plaid_transactions (bank_txn_id);
+    CREATE INDEX ix_plaid_txn_account ON plaid_transactions (account_id);
+
+    -- How a bank row relates to Plaid: 'created' by Plaid, or 'matched' to a
+    -- row from a CSV (the CSV's identity is canonical for matched rows).
+    CREATE TABLE plaid_links (
+        bank_txn_id  INTEGER PRIMARY KEY REFERENCES bank_transactions(id) ON DELETE CASCADE,
+        kind         TEXT NOT NULL CHECK (kind IN ('created', 'matched'))
+    );
+    """,
 ]
 
 

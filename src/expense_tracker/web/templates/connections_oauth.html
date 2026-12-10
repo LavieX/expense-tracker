@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Finishing bank login…{% endblock %}
+{% block content %}
+<div class="panel"><p>Finishing your bank login… <a href="/connections">back to connections</a></p><p id="link-error" class="bad small"></p></div>
+<form id="finish" method="post" style="display:none"><input type="hidden" name="public_token"></form>
+<script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+<script>
+(function () {
+  const token = localStorage.getItem('plaidLinkToken');
+  const itemId = localStorage.getItem('plaidItem') || '';
+  if (!token) { document.getElementById('link-error').textContent = 'Login session expired; start again.'; return; }
+  Plaid.create({
+    token: token,
+    receivedRedirectUri: window.location.href,
+    onSuccess: (publicToken) => {
+      const form = document.getElementById('finish');
+      if (itemId) { form.action = '/connections/' + itemId + '/reconnected'; }
+      else { form.action = '/connections/exchange'; form.public_token.value = publicToken; }
+      form.submit();
+    },
+    onExit: (error) => {
+      if (error) document.getElementById('link-error').textContent = error.display_message || error.error_message || 'Plaid closed with an error';
+    },
+  }).open();
+})();
+</script>
+{% endblock %}

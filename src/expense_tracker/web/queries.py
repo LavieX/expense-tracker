@@ -231,7 +231,9 @@ def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite
     total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
     rows = conn.execute(
         "SELECT li.*, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
-        f"b.amount_cents AS bank_amount_cents, b.status {base} "
+        "b.amount_cents AS bank_amount_cents, b.status, "
+        "EXISTS (SELECT 1 FROM plaid_transactions p WHERE p.bank_txn_id = b.id "
+        f"AND p.pending = 1 AND p.removed = 0) AS pending {base} "
         "ORDER BY b.txn_date DESC, b.id DESC, li.seq LIMIT ? OFFSET ?",
         [*params, f.per_page, (max(f.page, 1) - 1) * f.per_page],
     ).fetchall()

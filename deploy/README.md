@@ -55,6 +55,30 @@ background. To enable it:
 Without a token the app still works; unmatched rows stay "Uncategorized" for
 review and the Transactions page shows them under "needs category".
 
+## Bank feeds (Plaid)
+
+`/connections` (Import → "Bank connections") links banks through Plaid's free
+Trial plan (≤10 connected logins). Settings in `/opt/budget/.env`:
+`PLAID_CLIENT_ID`, `PLAID_PROD_SECRET` (and `PLAID_SANDBOX_SECRET`),
+optional `PLAID_ENV` (default `production`), `PLAID_SYNC_HOURS` (default 4;
+0 = only "Sync now"), `PLAID_REDIRECT_URI` (only for mobile OAuth; needs
+HTTPS). Connect banks from a **desktop** browser.
+
+How it behaves (`src/expense_tracker/plaid.py`):
+
+- A new connection starts in **preview**: transactions are fetched into
+  `plaid_transactions` and the page shows what would happen (match / new /
+  excluded / history) without touching the books. **Go live** applies them.
+- Each Plaid account maps to a configured account. Its start date is the
+  latest date already in the books; earlier Plaid rows are only *matched*
+  (same account + amount within 3 days), never added, so CSV history is
+  never duplicated.
+- Pending charges are added (marked *pending*) and updated in place when
+  they post. Card payments / account transfers are stored as excluded.
+- A later CSV upload that contains a Plaid-added row adopts it (CSV text
+  and identity win) instead of adding a duplicate.
+- Expired bank logins show a **Re-login** button.
+
 ## Monthly close → app
 
 The Claude-driven monthly close (enrichment, LLM categorization) still runs on

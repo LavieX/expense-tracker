@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}Bank connections{% endblock %}
+{% block content %}
+<h1>Bank connections</h1>
+{% if not configured %}
+<div class="panel">
+  <p>Plaid isn't configured. Put <code>PLAID_CLIENT_ID</code> and <code>PLAID_PROD_SECRET</code> in <code>/opt/budget/.env</code> and restart the app.</p>
+</div>
+{% else %}
+<div class="panel">
+  <p class="small muted">Plaid pulls new transactions from your banks {% if sync_hours %}every {{ sync_hours|round(1) }} hours{% else %}when you press Sync now{% endif %}{% if env != 'production' %} (<strong>{{ env }}</strong> mode){% endif %}.
+  A new connection starts in <strong>preview</strong>: transactions are fetched and compared with what's already here, but nothing is added until you switch it to <strong>live</strong>.
+  Transactions that match a row you already imported (same account and amount, within 3 days) are linked, never duplicated, and CSV uploads stay safe to use alongside.</p>
+  <p>
+    <button type="button" onclick="openLink('')">Connect a bank</button>
+    <form class="inline" method="post" action="/connections/sync"><button type="submit" {{ 'disabled' if syncing }}>{{ 'Syncing…' if syncing else 'Sync now' }}</button></form>
+    <span id="link-error" class="bad small"></span>
+  </p>
+</div>
+
+{% for item in items %}
+<div class="panel">
+  <h2 style="margin-top:0">{{ item.institution_name or item.institution_id }}
+    {% if item.live %}<span class="chip">live</span>{% else %}<span class="chip excluded">preview</span>{% endif %}
+  </h2>
+  <p class="small muted">Connected {{ item.created_at[:10] }} by {{ item.created_by }} · last sync {{ (item.last_sync_at or 'never')[:16].replace('T', ' ') }}</p>
+  {% if item.last_error %}
+  <p class="bad">{{ item.last_error }}
+    {% if 'ITEM_LOGIN_REQUIRED' in item.last_error or 'PENDING_EXPIRATION' in item.last_error %}
+      <button type="button" onclick="openLink('{{ item.item_id }}')">Re-login</button>{% endif %}</p>
+  {% endif %}
+  <table>
+    <thead><tr><th>Bank account</th><th>Goes into</th><th class="num">Fetched</th><th>Latest</th><th>Adds rows from</th></tr></thead>
+    <tbody>
+    {% for a in accounts if a.item_id == item.item_id %}
+      <tr>
+        <td>{{ a.name }} <span class="muted small">····{{ a.mask }} · {{ a.subtype }}</span></td>
+        <td><form class="inline" method="post" action="/connections/accounts/{{ a.account_id }}/map">
+          <select name="app_account" onchange="this.form.submit()">
+            <option value="">(ignore)</option>
+            {% for name in app_accounts %}<option {{ 'selected' if a.app_account == name }}>{{ name }}</option>{% endfor %}
+          </select></form></td>
+        <td class="num">{{ a.n_txns }}</td>
+        <td class="small">{{ a.latest or '' }}</td>
+        <td class="small">{{ a.start_date or '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p>
+    <form class="inline" method="post" action="/connections/{{ item.item_id }}/live">
+      <input type="hidden" name="live" value="{{ 0 if item.live else 1 }}">
+      <button type="submit">{{ 'Pause (back to preview)' if item.live else 'Go live' }}</button></form>
+    <form class="inline" method="post" action="/connections/{{ item.item_id }}/remove"><button class="danger" type="submit">Disconnect</button></form>
+  </p>
+</div>
+{% endfor %}
+
+{% if preview %}
+<div class="panel">
+  <h2 style="margin-top:0">What the feed does with fetched transactions</h2>
+  <p class="small muted"><strong>match</strong> = already here (linked, not added) · <strong>new</strong> = will be added · <strong>excluded</strong> = transfer/payment, added as excluded · <strong>history</strong> = older than the account's start date and not found here (left out; usually rows the CSVs list differently) · <strong>posted</strong>/<strong>update</strong> = a pending charge that settled or changed.</p>
+  {% for account, entry in preview.items() %}
+    <h3>{{ account }}</h3>
+    <p>{% for kind, n in entry.counts|dictsort %}<span class="chip">{{ n }} {{ kind }}</span> {% endfor %}</p>
+    {% for kind in ('new', 'history', 'excluded') if entry.samples.get(kind) %}
+      <details><summary class="small">{{ kind }} — examples</summary>
+        <table class="small"><tbody>
+        {% for a in entry.samples[kind] %}<tr><td class="nowrap">{{ a.txn_date }}</td><td>{{ a.name }}{% if a.pending %} <span class="chip">pending</span>{% endif %}</td><td class="num">{{ a.amount_cents|money }}</td></tr>{% endfor %}
+        </tbody></table></details>
+    {% endfor %}
+  {% endfor %}
+</div>
+{% endif %}
+
+<form id="finish" method="post" style="display:none"><input type="hidden" name="public_token"></form>
+<script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+<script>
+async function openLink(itemId) {
+  const err = document.getElementById('link-error');
+  err.textContent = '';
+  const resp = await fetch('/connections/link-token', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+    body: itemId ? 'item_id=' + encodeURIComponent(itemId) : '',
+  });
+  const data = await resp.json();
+  if (!data.link_token) { err.textContent = data.error || 'Could not start Plaid'; return; }
+  localStorage.setItem('plaidLinkToken', data.link_token);
+  localStorage.setItem('plaidItem', itemId);
+  startLink(data.link_token, itemId, null);
+}
+function startLink(token, itemId, redirect) {
+  const config = {
+    token: token,
+    onSuccess: (publicToken) => {
+      const form = document.getElementById('finish');
+      if (itemId) { form.action = '/connections/' + itemId + '/reconnected'; }
+      else { form.action = '/connections/exchange'; form.public_token.value = publicToken; }
+      form.submit();
+    },
+    onExit: (error) => {
+      if (error) document.getElementById('link-error').textContent = error.display_message || error.error_message || 'Plaid closed with an error';
+    },
+  };
+  if (redirect) config.receivedRedirectUri = redirect;
+  Plaid.create(config).open();
+}
+</script>
+{% endif %}
+{% endblock %}

@@ -18,7 +18,7 @@
     <a href="/transactions" class="{{ 'on' if path.startswith('/transactions') }}">Transactions</a>
     <a href="/budgets" class="{{ 'on' if path.startswith('/budgets') }}">Budgets</a>
     <a href="/reports/budget" class="{{ 'on' if path.startswith('/reports') }}">Reports</a>
-    <a href="/imports" class="{{ 'on' if path.startswith('/imports') }}">Import</a>
+    <a href="/imports" class="{{ 'on' if path.startswith('/imports') or path.startswith('/connections') }}">Import</a>
     <a href="/activity" class="{{ 'on' if path.startswith('/activity') }}">Activity</a>
   </nav>
   <div class="who">

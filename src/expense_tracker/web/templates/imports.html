@@ -14,6 +14,7 @@
 </form>
 <div class="panel">
   <h2 style="margin-top:0">Latest transaction per account</h2>
+  <p class="small"><a href="/connections">Bank connections</a> keep these current automatically.</p>
   <table><tbody>{% for account, latest, imported in freshness %}<tr><td>{{ account }}</td><td class="num">{{ latest }}</td></tr>{% endfor %}</tbody></table>
 </div>
 </div>
@@ -29,7 +30,7 @@
         <td class="small muted">{{ i.source }}</td>
         <td class="small">{{ i.imported_by or '' }}</td>
         <td class="num">{{ i.n_new }}</td><td class="num">{{ i.n_existing }}</td>
-        <td>{% if i.source not in ('history', 'history-output') and not i.undone_at and i.n_new %}
+        <td>{% if i.source not in ('history', 'history-output', 'plaid') and not i.undone_at and i.n_new %}
           <form class="inline" method="post" action="/imports/{{ i.id }}/undo"><button class="danger" title="Remove the {{ i.n_new }} transaction(s) this import added">Undo</button></form>{% endif %}</td>
       </tr>
     {% endfor %}

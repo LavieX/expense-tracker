@@ -31,6 +31,7 @@ from expense_tracker.identity import (
 )
 from expense_tracker.models import AccountConfig, AppConfig, MerchantRule, StageResult, Transaction
 from expense_tracker.parsers import get_parser
+from expense_tracker.plaid import adopt_csv_identity, find_plaid_row_for_csv
 
 UNCATEGORIZED = "Uncategorized"
 
@@ -68,6 +69,9 @@ class Preview:
         rows: Every parsed row, in file order.
         warnings: Parser warnings.
         errors: Parser errors (non-empty means nothing can be imported).
+        plaid_matches: Row index -> bank row created earlier by the Plaid
+            feed that this CSV row duplicates (shown as already imported;
+            commit re-keys the bank row to the CSV identity).
     """
 
     account: AccountConfig
@@ -76,6 +80,7 @@ class Preview:
     rows: list[PreviewRow] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    plaid_matches: dict[int, int] = field(default_factory=dict)
 
     def count(self, state: str) -> int:
         """Number of rows in *state*."""
@@ -224,9 +229,18 @@ def build_preview(
     new_ids = {id(row) for row in outcome.new}
     app_rules = load_app_rules(conn)
     new_indexes: set[int] = set()
+    claimed: set[int] = set()
     for index, row in enumerate(keyed):
         txn = row.transaction
         is_new = id(row) in new_ids
+        if is_new:
+            plaid_row = find_plaid_row_for_csv(
+                conn, txn.institution, txn.account, txn.date, amount_to_cents(txn.amount), claimed
+            )
+            if plaid_row is not None:
+                claimed.add(plaid_row)
+                preview.plaid_matches[index] = plaid_row
+                is_new = False
         state = "existing"
         category, subcategory = UNCATEGORIZED, ""
         if is_new:
@@ -292,8 +306,10 @@ def commit_upload(
             db.add_legacy_id(conn, row.transaction.transaction_id, bank_id)
             if status == "active":
                 _insert_whole_item(conn, bank_id, row.transaction, shown)
+        for index, bank_id in preview.plaid_matches.items():
+            adopt_csv_identity(conn, bank_id, keyed[index], import_id)
         for index, row in enumerate(keyed):
-            if index not in new_indexes:
+            if index not in new_indexes and index not in preview.plaid_matches:
                 bank_id = db.bank_txn_id_for(conn, row.key, row.occurrence)
                 if bank_id is not None:
                     db.add_legacy_id(conn, row.transaction.transaction_id, bank_id)

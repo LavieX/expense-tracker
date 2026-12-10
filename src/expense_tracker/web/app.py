@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from expense_tracker import db, ingest
+from expense_tracker import db, ingest, plaid
 from expense_tracker.budgeting import add_months, month_progress, suggest_budget
 from expense_tracker.config import load_categories, load_config, load_exclude_patterns, load_rules
 from expense_tracker.taxonomy import validate_category_choice
@@ -52,6 +52,15 @@ class Settings:
             ``<root>/data/budget.db``).
         secret: Session-signing secret (``BUDGET_SECRET``; random per
             process when unset, which logs everyone out on restart).
+        plaid_client_id: Plaid ``client_id`` (``PLAID_CLIENT_ID``); bank
+            connections are disabled when empty.
+        plaid_secret: Plaid secret for ``plaid_env`` (``PLAID_SECRET``, else
+            ``PLAID_PROD_SECRET`` / ``PLAID_SANDBOX_SECRET`` by environment).
+        plaid_env: ``production`` or ``sandbox`` (``PLAID_ENV``).
+        plaid_redirect_uri: OAuth redirect URI registered with Plaid, if any
+            (``PLAID_REDIRECT_URI``, e.g. ``https://budget.lab/connections/oauth``).
+        plaid_sync_hours: Background sync interval; 0 disables it
+            (``PLAID_SYNC_HOURS``, default 4).
         api_token: Bearer token for ``/api/*`` (``BUDGET_API_TOKEN``; the
             API is disabled when empty).
         llm: ``claude`` to categorize new rows with the Claude CLI, or
@@ -67,6 +76,11 @@ class Settings:
     today: date | None = None
     https_only: bool = False
     api_token: str = ""
+    plaid_client_id: str = ""
+    plaid_secret: str = ""
+    plaid_env: str = "production"
+    plaid_redirect_uri: str = ""
+    plaid_sync_hours: float = 4.0
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -74,6 +88,9 @@ class Settings:
         """Build settings from ``BUDGET_*`` environment variables."""
         root = Path(os.environ.get("BUDGET_ROOT", os.getcwd()))
         default_llm = "claude" if shutil.which("claude") else "none"
+        plaid_env = os.environ.get("PLAID_ENV", "production")
+        per_env = "PLAID_SANDBOX_SECRET" if plaid_env == "sandbox" else "PLAID_PROD_SECRET"
+        plaid_secret = os.environ.get("PLAID_SECRET") or os.environ.get(per_env, "")
         return cls(
             root=root,
             db_path=Path(os.environ.get("BUDGET_DB", root / "data" / "budget.db")),
@@ -81,6 +98,11 @@ class Settings:
             llm=os.environ.get("BUDGET_LLM", default_llm),
             https_only=os.environ.get("BUDGET_HTTPS_ONLY", "") == "1",
             api_token=os.environ.get("BUDGET_API_TOKEN", ""),
+            plaid_client_id=os.environ.get("PLAID_CLIENT_ID", ""),
+            plaid_secret=plaid_secret,
+            plaid_env=plaid_env,
+            plaid_redirect_uri=os.environ.get("PLAID_REDIRECT_URI", ""),
+            plaid_sync_hours=float(os.environ.get("PLAID_SYNC_HOURS", "4") or 0),
         )
 
 
@@ -884,6 +906,180 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             removed = ingest.undo_import(conn, import_id, user)
             flash(request, f"Undid import of {row['filename']}: removed {removed} transaction(s)")
         return RedirectResponse("/imports", status_code=303)
+
+    # ------------------------------------------------------- bank connections
+
+    plaid_lock = threading.Lock()
+
+    def plaid_client() -> plaid.PlaidClient | None:
+        if not (settings.plaid_client_id and settings.plaid_secret):
+            return None
+        transport = settings.extra.get("plaid_transport")
+        return plaid.PlaidClient(
+            settings.plaid_client_id, settings.plaid_secret, settings.plaid_env, transport
+        )
+
+    def run_plaid_sync(username: str | None) -> dict[str, int]:
+        """Fetch every connection, apply live ones, then AI-categorize new rows."""
+        client = plaid_client()
+        if client is None or not plaid_lock.acquire(blocking=False):
+            return {}
+        try:
+            conn = db.connect(settings.db_path)
+            try:
+                for (item_id,) in conn.execute("SELECT item_id FROM plaid_items").fetchall():
+                    plaid.fetch_item(conn, client, item_id)
+                result = plaid.apply(
+                    conn,
+                    app_config().accounts,
+                    ingest.load_app_rules(conn),
+                    load_rules(settings.root),
+                    load_exclude_patterns(settings.root),
+                    username,
+                )
+            finally:
+                conn.close()
+            if result.counts.get("new"):
+                start_llm(username or "bank-sync")
+            return result.counts
+        except Exception:  # noqa: BLE001 -- background job must never crash the app
+            logger.exception("Plaid sync failed")
+            return {}
+        finally:
+            plaid_lock.release()
+
+    def _scheduler() -> None:
+        stop = threading.Event()
+        while not stop.wait(settings.plaid_sync_hours * 3600):
+            run_plaid_sync(None)
+
+    if plaid_client() is not None and settings.plaid_sync_hours > 0:
+        threading.Thread(target=_scheduler, name="plaid-sync", daemon=True).start()
+
+    @app.get("/connections", response_class=HTMLResponse)
+    def connections(request: Request, conn: Conn, user: User):
+        items = conn.execute("SELECT * FROM plaid_items ORDER BY id").fetchall()
+        accounts = conn.execute(
+            "SELECT a.*, (SELECT COUNT(*) FROM plaid_transactions p "
+            "WHERE p.account_id = a.account_id AND p.removed = 0) AS n_txns, "
+            "(SELECT MAX(p.txn_date) FROM plaid_transactions p "
+            "WHERE p.account_id = a.account_id AND p.removed = 0) AS latest "
+            "FROM plaid_accounts a ORDER BY a.item_id, a.name"
+        ).fetchall()
+        preview: dict[str, dict] = {}
+        for action in plaid.plan(
+            conn, app_config().accounts, load_exclude_patterns(settings.root), live_only=False
+        ):
+            entry = preview.setdefault(action.account, {"counts": {}, "samples": {}})
+            entry["counts"][action.kind] = entry["counts"].get(action.kind, 0) + 1
+            samples = entry["samples"].setdefault(action.kind, [])
+            if len(samples) < 15:
+                samples.append(action)
+        return render(
+            request,
+            "connections.html",
+            configured=plaid_client() is not None,
+            env=settings.plaid_env,
+            items=items,
+            accounts=accounts,
+            app_accounts=[a.name for a in app_config().accounts],
+            preview=preview,
+            sync_hours=settings.plaid_sync_hours,
+            syncing=plaid_lock.locked(),
+        )
+
+    @app.post("/connections/link-token")
+    def link_token(user: User, conn: Conn, item_id: Annotated[str, Form()] = "") -> JSONResponse:
+        client = plaid_client()
+        if client is None:
+            return JSONResponse({"error": "Plaid is not configured"}, status_code=400)
+        access_token = None
+        if item_id:
+            row = conn.execute(
+                "SELECT access_token FROM plaid_items WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            if row is None:
+                return JSONResponse({"error": "unknown connection"}, status_code=404)
+            access_token = row["access_token"]
+        try:
+            token = client.link_token(user, settings.plaid_redirect_uri, access_token)
+        except plaid.PlaidError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"link_token": token})
+
+    @app.post("/connections/exchange")
+    def exchange(
+        request: Request, conn: Conn, user: User, public_token: Annotated[str, Form()]
+    ) -> RedirectResponse:
+        client = plaid_client()
+        if client is None:
+            raise HTTPException(400, "Plaid is not configured")
+        try:
+            name = plaid.add_item(conn, client, public_token, user)
+        except plaid.PlaidError as exc:
+            flash(request, f"Connecting failed: {exc}")
+            return RedirectResponse("/connections", status_code=303)
+        flash(
+            request,
+            f"Connected {name}. Map its accounts below; Plaid can take a few minutes to "
+            "gather history, then press Sync now.",
+        )
+        return RedirectResponse("/connections", status_code=303)
+
+    @app.post("/connections/{item_id}/reconnected")
+    def reconnected(request: Request, conn: Conn, user: User, item_id: str) -> RedirectResponse:
+        with conn:
+            conn.execute("UPDATE plaid_items SET last_error = NULL WHERE item_id = ?", (item_id,))
+            db.audit(conn, user, "plaid-reconnect", item_id)
+        flash(request, "Reconnected. Press Sync now to catch up.")
+        return RedirectResponse("/connections", status_code=303)
+
+    @app.post("/connections/accounts/{account_id}/map")
+    def map_account(
+        request: Request,
+        conn: Conn,
+        user: User,
+        account_id: str,
+        app_account: Annotated[str, Form()] = "",
+    ) -> RedirectResponse:
+        if app_account and app_account not in {a.name for a in app_config().accounts}:
+            raise HTTPException(400, "Unknown account")
+        plaid.map_account(conn, account_id, app_account or None, user)
+        return RedirectResponse("/connections", status_code=303)
+
+    @app.post("/connections/{item_id}/live")
+    def set_live(
+        request: Request, conn: Conn, user: User, item_id: str, live: Annotated[int, Form()]
+    ) -> RedirectResponse:
+        with conn:
+            conn.execute(
+                "UPDATE plaid_items SET live = ? WHERE item_id = ?", (int(bool(live)), item_id)
+            )
+            db.audit(conn, user, "plaid-live" if live else "plaid-paused", item_id)
+        if live:
+            counts = run_plaid_sync(user)
+            done = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()) if k != "history")
+            flash(request, f"Live. Applied: {done or 'nothing new'}.")
+        else:
+            flash(request, "Paused: transactions are still fetched but not added.")
+        return RedirectResponse("/connections", status_code=303)
+
+    @app.post("/connections/sync")
+    def sync_now(request: Request, user: User) -> RedirectResponse:
+        counts = run_plaid_sync(user)
+        done = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()) if k != "history")
+        flash(request, f"Synced. {done or 'Nothing new to add.'}")
+        return RedirectResponse("/connections", status_code=303)
+
+    @app.post("/connections/{item_id}/remove")
+    def remove_connection(request: Request, conn: Conn, user: User, item_id: str):
+        plaid.remove_item(conn, plaid_client(), item_id, user)
+        flash(request, "Disconnected. Transactions already added were kept.")
+        return RedirectResponse("/connections", status_code=303)
+
+    @app.get("/connections/oauth", response_class=HTMLResponse)
+    def plaid_oauth(request: Request, user: User):
+        return render(request, "connections_oauth.html")
 
     @app.post("/api/sync")
     async def api_sync(request: Request, conn: Conn) -> JSONResponse:
