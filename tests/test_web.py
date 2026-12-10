@@ -136,11 +136,54 @@ def test_recategorize_with_merchant_rule(client: TestClient, settings: Settings)
     assert conn.execute("SELECT COUNT(*) FROM app_rules").fetchone()[0] == 1
 
     edit = client.get(f"/transactions/{item}/edit")
-    assert "<select" in edit.text
+    assert 'name="category"' in edit.text and 'name="subcategory"' in edit.text
     assert "<select" not in client.get(f"/transactions/{item}/row").text
 
     bad = client.post(f"/transactions/{item}/category", data={"choice": "Nope|Nada"})
     assert bad.status_code == 400
+
+
+def test_edit_panel_sets_category_and_subcategory(client: TestClient, settings: Settings) -> None:
+    client.post("/imports/commit", data={"token": _upload(client)})
+    conn = db.connect(settings.db_path)
+    item = conn.execute("SELECT id FROM line_items ORDER BY id LIMIT 1").fetchone()[0]
+
+    edit = client.get(f"/transactions/{item}/edit").text
+    assert 'class="edit-panel"' in edit and f'<tbody id="item-{item}"' in edit
+    # The page carries the taxonomy for the dependent subcategory list.
+    assert 'id="taxonomy"' in client.get("/transactions").text
+
+    resp = client.post(
+        f"/transactions/{item}/category",
+        data={"category": "Food & Dining", "subcategory": "Groceries"},
+    )
+    assert resp.status_code == 200 and "edit-panel" not in resp.text
+    row = conn.execute(
+        "SELECT category, subcategory FROM line_items WHERE id = ?", (item,)
+    ).fetchone()
+    assert tuple(row) == ("Food & Dining", "Groceries")
+    bad = client.post(
+        f"/transactions/{item}/category", data={"category": "Shopping", "subcategory": "Groceries"}
+    )
+    assert bad.status_code == 400
+
+
+def test_exclude_a_transaction_from_spending(client: TestClient, settings: Settings) -> None:
+    client.post("/imports/commit", data={"token": _upload(client)})
+    conn = db.connect(settings.db_path)
+    item, bank_id = conn.execute(
+        "SELECT id, bank_txn_id FROM line_items ORDER BY id LIMIT 1"
+    ).fetchone()
+
+    resp = client.post(f"/transactions/{item}/counted", data={"counted": ""})
+    assert "Not counted as spending" in resp.text and "edit-panel" in resp.text
+    status = "SELECT status FROM bank_transactions WHERE id = ?"
+    assert conn.execute(status, (bank_id,)).fetchone()[0] == "excluded"
+    assert f'id="item-{item}"' not in client.get("/transactions").text
+    assert f'id="item-{item}"' in client.get("/transactions?all=1").text
+
+    client.post(f"/transactions/{item}/counted", data={"counted": "1"})
+    assert conn.execute(status, (bank_id,)).fetchone()[0] == "active"
 
 
 def test_budgets_save_and_dashboard_shows_progress(client: TestClient, settings: Settings) -> None:

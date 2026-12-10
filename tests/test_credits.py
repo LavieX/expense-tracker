@@ -194,7 +194,7 @@ def test_web_reimbursable_and_link(tmp_project_dir: Path) -> None:
     client.post("/login", data={"username": "lavie", "password": "correct horse", "next": "/"})
 
     form = client.get(f"/transactions/{check}/edit").text
-    assert "Mark reimbursable" in form and f'<option value="{deposit}">' in form
+    assert "Someone will pay me back" in form and f'<option value="{deposit}">' in form
 
     row = client.post(f"/transactions/{check}/reimbursable", data={"flag": "1"}).text
     assert "reimbursable</span>" in row
@@ -208,6 +208,8 @@ def test_web_reimbursable_and_link(tmp_project_dir: Path) -> None:
         ).status_code
         == 400
     )
+    # A linked purchase can't be dropped from spending until it's unlinked.
+    assert client.post(f"/transactions/{check}/counted", data={"counted": ""}).status_code == 400
     row = client.post(f"/transactions/{check}/unlink", data={"credit_bank_id": deposit}).text
     assert "Unlinked" in row
     assert "Pays back" not in client.get("/transactions?month=2026-12").text

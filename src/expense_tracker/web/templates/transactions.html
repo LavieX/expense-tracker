@@ -33,10 +33,8 @@
 <div class="panel scroll">
 <table>
   <thead><tr><th>Date</th><th>Merchant</th><th>Account</th><th class="num">Amount</th><th>Category</th><th>Subcategory</th></tr></thead>
-  <tbody>
   {% for r in rows %}{% include "_txn_row.html" %}{% else %}
-  <tr><td colspan="6" class="muted">Nothing matches.</td></tr>{% endfor %}
-  </tbody>
+  <tbody><tr><td colspan="6" class="muted">Nothing matches.</td></tr></tbody>{% endfor %}
 </table>
 </div>
 {% if pages > 1 %}
@@ -47,4 +45,34 @@
   {% if f.page < pages %}<a class="btn secondary" href="{{ base.include_query_params(page=f.page+1) }}">Older ›</a>{% endif %}
 </div>
 {% endif %}
+{% endblock %}
+{% block scripts %}
+<script id="taxonomy" type="application/json">{{ choices|tojson }}</script>
+<script>
+(() => {
+  const subs = Object.fromEntries(JSON.parse(document.getElementById('taxonomy').textContent));
+  // Category picked: offer only its subcategories.
+  document.addEventListener('change', (e) => {
+    if (e.target.name !== 'category' || !e.target.closest('.cat-form')) return;
+    const sub = e.target.form.elements.subcategory;
+    sub.replaceChildren(new Option('— none —', ''),
+      ...(subs[e.target.value] || []).map((s) => new Option(s, s)));
+    if (sub.options.length > 1) sub.focus();
+  });
+  // Esc closes the open editor.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const close = document.querySelector('tbody.editing .close');
+    if (close) { e.preventDefault(); close.click(); }
+  });
+  // Only one editor open at a time.
+  document.addEventListener('htmx:beforeRequest', (e) => {
+    const url = e.detail.requestConfig && e.detail.requestConfig.path || '';
+    if (!url.endsWith('/edit')) return;
+    document.querySelectorAll('tbody.editing .close').forEach((b) => {
+      if (!b.closest('tbody').contains(e.detail.elt)) b.click();
+    });
+  });
+})();
+</script>
 {% endblock %}

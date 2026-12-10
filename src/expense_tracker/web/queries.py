@@ -266,7 +266,7 @@ def spent_for_filter(conn: sqlite3.Connection, f: TxnFilter) -> int:
 
 ROW_COLUMNS = (
     "li.*, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
-    "b.amount_cents AS bank_amount_cents, b.status, "
+    "b.amount_cents AS bank_amount_cents, b.description AS bank_description, b.status, "
     "EXISTS (SELECT 1 FROM plaid_transactions p WHERE p.bank_txn_id = b.id "
     "AND p.pending = 1 AND p.removed = 0) AS pending, "
     # Credits paying this item back: credit_bank_id|kind|date|cents;...

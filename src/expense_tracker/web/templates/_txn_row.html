@@ -1,8 +1,13 @@
-<tr id="item-{{ r.id }}">
+{#- One transaction line item as its own <tbody>, so the edit panel can open
+    as a second row underneath and be swapped in and out with the row. -#}
+{%- set target = 'hx-target="#item-' ~ r.id ~ '" hx-swap="outerHTML"' -%}
+{%- set edit = 'href="#" hx-get="/transactions/' ~ r.id ~ '/edit" ' ~ target -%}
+<tbody id="item-{{ r.id }}" class="txn{{ ' editing' if editing }}">
+<tr>
   <td class="nowrap">{{ r.txn_date }}</td>
   <td>{{ r.bank_merchant }}
     {% if r.seq %}<div class="small muted">{{ r.source or r.merchant }} item: {{ r.description }}</div>{% endif %}
-    {% if r.status != 'active' %}<span class="chip excluded">{{ r.status }}</span>{% endif %}
+    {% if r.status != 'active' %}<span class="chip excluded" title="Not counted as spending">{{ r.status }}</span>{% endif %}
     {% if r.pending %}<span class="chip" title="Not yet posted by the bank; the amount can still change">pending</span>{% endif %}
     {% if r.reimbursable %}<span class="chip" title="Someone will pay this back; it doesn't count toward budgets">reimbursable</span>{% endif %}
     {% if r.paid_back %}{% for p in r.paid_back.split(';') %}{% set parts = p.split('|') %}
@@ -14,64 +19,113 @@
   </td>
   <td class="small muted">{{ r.account }}</td>
   <td class="num {{ 'good' if r.amount_cents > 0 }}">{{ r.amount_cents|money }}</td>
-  {% if editing %}
-  <td colspan="2">
-    <form class="inline" hx-post="/transactions/{{ r.id }}/category" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
-      <select name="choice" aria-label="Category" autofocus>
-        {% set current = r.category ~ '|' ~ r.subcategory %}
-        {% if r.category == 'Uncategorized' %}<option value="Uncategorized|" selected>Uncategorized</option>{% endif %}
-        {% for name, subs in choices %}
-          <optgroup label="{{ name }}">
-            <option value="{{ name }}|" {{ 'selected' if current == name ~ '|' }}>{{ name }}</option>
-            {% for s in subs %}<option value="{{ name }}|{{ s }}" {{ 'selected' if current == name ~ '|' ~ s }}>{{ name }}: {{ s }}</option>{% endfor %}
-          </optgroup>
-        {% endfor %}
-      </select>
-      {% if not r.seq %}<label class="small muted" title="Also recategorize every transaction from this merchant and use it for future imports"><input type="checkbox" name="apply_all" value="1"> all from merchant</label>{% endif %}
+  <td>
+    <a {{ edit|safe }} class="{{ 'warn' if r.category == 'Uncategorized' }}" title="Edit">{{ r.category }}</a>
+    {% if r.categorized_by == 'user' %}<span class="small tag-user" title="Set by {{ r.updated_by }}">✎</span>{% elif r.categorized_by == 'llm' %}<span class="small tag-llm" title="Categorized by AI">AI</span>{% endif %}
+    {% if note and not editing %}<span class="row-note">{{ note }}</span>{% endif %}
+  </td>
+  <td>
+    {% if r.subcategory %}<a {{ edit|safe }} title="Edit">{{ r.subcategory }}</a>
+    {% elif r.category != 'Uncategorized' %}<a {{ edit|safe }} class="warn small" title="Missing subcategory">(none)</a>{% endif %}
+  </td>
+</tr>
+{% if editing %}
+<tr class="edit-panel"><td colspan="6">
+  <div class="edit-head">
+    <strong>{{ r.description if r.seq else r.bank_merchant }}</strong>
+    <span class="muted small">{{ r.amount_cents|money }} · {{ r.txn_date }} · {{ r.account }}</span>
+    {% if note %}<span class="row-note">{{ note }}</span>{% endif %}
+    <button type="button" class="secondary close" hx-get="/transactions/{{ r.id }}/row" {{ target|safe }} title="Close (Esc)" aria-label="Close">✕</button>
+  </div>
+  <div class="edit-grid">
+
+  <form class="edit-section cat-form" hx-post="/transactions/{{ r.id }}/category" {{ target|safe }}>
+    <h3>Category</h3>
+    <div class="fields">
+      <label>Category
+        <select name="category" autofocus>
+          {% if r.category == 'Uncategorized' %}<option selected>Uncategorized</option>{% endif %}
+          {% for name, subs in choices %}<option {{ 'selected' if name == r.category }}>{{ name }}</option>{% endfor %}
+        </select></label>
+      <label>Subcategory
+        <select name="subcategory" data-current="{{ r.subcategory }}">
+          <option value="">— none —</option>
+          {% for name, subs in choices if name == r.category %}{% for s in subs %}
+          <option {{ 'selected' if s == r.subcategory }}>{{ s }}</option>{% endfor %}{% endfor %}
+        </select></label>
+    </div>
+    {% if not r.seq %}
+    <label class="check small"><input type="checkbox" name="apply_all" value="1">
+      Use for every “{{ r.bank_merchant }}” transaction{% if same_merchant %} ({{ same_merchant }} other{{ 's' if same_merchant != 1 }}){% endif %} and future ones</label>
+    {% endif %}
+    <div class="actions">
       <button>Save</button>
-      <a href="#" class="small" hx-get="/transactions/{{ r.id }}/row" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">cancel</a>
+      <button type="button" class="secondary" hx-get="/transactions/{{ r.id }}/row" {{ target|safe }}>Cancel</button>
+    </div>
+  </form>
+
+  {% if r.amount_cents < 0 %}
+  <div class="edit-section">
+    <h3>Paid back</h3>
+    {% if r.paid_back %}<ul class="links">{% for p in r.paid_back.split(';') %}{% set parts = p.split('|') %}
+      <li><span class="good">{{ 'Returned' if parts[1] == 'return' else 'Reimbursed' }} {{ parts[3]|int|money }}</span> on {{ parts[2] }}
+        <form class="inline" hx-post="/transactions/{{ r.id }}/unlink" {{ target|safe }}>
+          <input type="hidden" name="credit_bank_id" value="{{ parts[0] }}">
+          <button class="link-btn">Unlink</button></form></li>
+    {% endfor %}</ul>{% endif %}
+    <form hx-post="/transactions/{{ r.id }}/reimbursable" hx-trigger="change" {{ target|safe }}>
+      <input type="hidden" name="flag" value="">
+      <label class="check"><input type="checkbox" name="flag" value="1" {{ 'checked' if r.reimbursable }}>
+        Someone will pay me back</label>
+      <p class="hint">{{ 'Not counted toward budgets, and neither is the payback.' if r.reimbursable else 'Takes it (and the payback) out of the budgets: a check you wrote for someone, a work expense.' }}</p>
     </form>
-    {% if r.amount_cents < 0 %}
-    <div class="credit-tools small">
-      <form class="inline" hx-post="/transactions/{{ r.id }}/reimbursable" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
-        <input type="hidden" name="flag" value="{{ '' if r.reimbursable else '1' }}">
-        <button class="secondary" title="Someone else will pay this back: stop counting it (and its reimbursement) toward budgets">{{ 'Count toward budgets again' if r.reimbursable else 'Mark reimbursable' }}</button>
-      </form>
-      {% if candidates %}
-      <form class="inline" hx-post="/transactions/{{ r.id }}/link" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
-        <label>Paid back by
-        <select name="credit_bank_id" aria-label="Credit that pays this back">
+    {% if candidates %}
+    <form hx-post="/transactions/{{ r.id }}/link" {{ target|safe }}>
+      <label>Link the credit that paid it back
+        <select name="credit_bank_id">
           {% for c in candidates %}<option value="{{ c.id }}">{{ c.txn_date }} · {{ c.amount_cents|money }} · {{ c.merchant[:40] }}{% if c.status != 'active' %} ({{ c.status }}){% endif %}</option>{% endfor %}
         </select></label>
-        <select name="kind" aria-label="Kind"><option value="reimbursement">reimbursement</option><option value="return" {{ 'selected' if r.source in ('Amazon', 'Target') }}>return</option></select>
+      <div class="actions">
+        {% set is_return = r.source in ('Amazon', 'Target') %}
+        <label class="check small"><input type="radio" name="kind" value="return" {{ 'checked' if is_return }}> Return</label>
+        <label class="check small"><input type="radio" name="kind" value="reimbursement" {{ 'checked' if not is_return }}> Reimbursement</label>
         <button class="secondary">Link</button>
-      </form>
-      {% endif %}
-    </div>
-    {% endif %}
-    {% if r.paid_back %}{% for p in r.paid_back.split(';') %}{% set parts = p.split('|') %}
-      <form class="inline small" hx-post="/transactions/{{ r.id }}/unlink" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
-        <input type="hidden" name="credit_bank_id" value="{{ parts[0] }}">
-        {{ 'Returned' if parts[1] == 'return' else 'Reimbursed' }} {{ parts[3]|int|money }} on {{ parts[2] }} <button class="secondary">Unlink</button>
-      </form>
-    {% endfor %}{% endif %}
-    {% if r.pays_back %}
-      <form class="inline small" hx-post="/transactions/{{ r.id }}/unlink" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
+      </div>
+    </form>
+    {% elif not r.paid_back %}<p class="hint">No refunds or deposits that could match it yet.</p>{% endif %}
+  </div>
+  {% elif r.amount_cents > 0 %}
+  <div class="edit-section">
+    <h3>Pays back</h3>
+    {% if r.pays_back %}{% set parts = r.pays_back.split('|', 2) %}
+      <p>{{ 'Refund' if parts[0] == 'return' else 'Reimbursement' }} for {{ parts[2] }} ({{ parts[1] }})</p>
+      <form hx-post="/transactions/{{ r.id }}/unlink" {{ target|safe }}>
         <input type="hidden" name="credit_bank_id" value="{{ r.bank_txn_id }}">
-        Linked as {{ r.pays_back.split('|')[0] }} <button class="secondary">Unlink</button>
-      </form>
+        <button class="secondary">Unlink</button></form>
+    {% else %}
+      <p class="hint">To link a refund or reimbursement, open the purchase it pays back.</p>
     {% endif %}
-    {% if note %}<span class="row-note">{{ note }}</span>{% endif %}
-  </td>
-  {% else %}
-  <td>
-    <a href="#" class="{{ 'warn' if r.category == 'Uncategorized' }}" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Change category">{{ r.category }}</a>
-    {% if r.categorized_by == 'user' %}<span class="small tag-user" title="Set by {{ r.updated_by }}">✎</span>{% elif r.categorized_by == 'llm' %}<span class="small tag-llm" title="Categorized by AI">AI</span>{% endif %}
-    {% if note %}<span class="row-note">{{ note }}</span>{% endif %}
-  </td>
-  <td>
-    {% if r.subcategory %}<a href="#" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Change category">{{ r.subcategory }}</a>
-    {% elif r.category != 'Uncategorized' %}<a href="#" class="warn small" hx-get="/transactions/{{ r.id }}/edit" hx-target="#item-{{ r.id }}" hx-swap="outerHTML" title="Missing subcategory">(none)</a>{% endif %}
-  </td>
+  </div>
   {% endif %}
-</tr>
+
+  <div class="edit-section">
+    <h3>Spending</h3>
+    {% if r.status in ('active', 'excluded') %}
+    <form hx-post="/transactions/{{ r.id }}/counted" hx-trigger="change" {{ target|safe }}>
+      <input type="hidden" name="counted" value="">
+      <label class="check"><input type="checkbox" name="counted" value="1" {{ 'checked' if r.status == 'active' }} {{ 'disabled' if count_locked }}>
+        Count as {{ 'spending' if r.amount_cents < 0 else 'income/refund' }}</label>
+      <p class="hint">{% if count_locked %}Linked to a refund or reimbursement; unlink it first.{% else %}Uncheck for transfers between your own accounts, card payments and the like{% if order %} (applies to the whole order){% endif %}.{% endif %}</p>
+    </form>
+    {% else %}<p class="hint">This transaction is {{ r.status }}.</p>{% endif %}
+    <dl class="facts small">
+      {% if order %}<dt>Order</dt><dd>1 of {{ order.n }} items on a {{ r.bank_amount_cents|money }} {{ r.source or 'split' }} charge</dd>{% endif %}
+      {% if r.bank_description and r.bank_description != r.bank_merchant %}<dt>Bank text</dt><dd>{{ r.bank_description }}</dd>{% endif %}
+      <dt>Categorized</dt><dd>{{ {'user': 'by ' ~ (r.updated_by or 'you'), 'llm': 'by AI', 'rule': 'by a rule', 'import': 'on import'}.get(r.categorized_by, r.categorized_by) }}{% if r.updated_at %} · {{ r.updated_at|ago }}{% endif %}</dd>
+    </dl>
+  </div>
+
+  </div>
+</td></tr>
+{% endif %}
+</tbody>

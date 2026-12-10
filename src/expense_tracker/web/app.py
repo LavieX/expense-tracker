@@ -442,16 +442,74 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         return row
 
-    @app.get("/transactions/{item_id}/edit", response_class=HTMLResponse)
-    def edit_row(request: Request, conn: Conn, user: User, item_id: int):
+    def render_editor(
+        request: Request, conn: sqlite3.Connection, item_id: int, note: str = ""
+    ) -> HTMLResponse:
+        """The row with its edit panel open."""
+        r = _row_context(conn, item_id)
+        order = conn.execute(
+            "SELECT COUNT(*) AS n, SUM(amount_cents) AS total FROM line_items "
+            "WHERE bank_txn_id = ? AND seq > 0",
+            (r["bank_txn_id"],),
+        ).fetchone()
+        same_merchant = conn.execute(
+            "SELECT COUNT(*) FROM line_items li JOIN bank_transactions b "
+            "ON b.id = li.bank_txn_id WHERE li.seq = 0 AND b.merchant = ? AND li.id != ?",
+            (r["bank_merchant"], item_id),
+        ).fetchone()[0]
+        locked = conn.execute(
+            "SELECT 1 FROM credit_links cl JOIN line_items e ON e.id = cl.expense_item_id "
+            "WHERE cl.credit_bank_id = ? OR e.bank_txn_id = ?",
+            (r["bank_txn_id"], r["bank_txn_id"]),
+        ).fetchone()
         return render(
             request,
             "_txn_row.html",
-            r=_row_context(conn, item_id),
-            choices=category_choices(),
+            r=r,
             editing=True,
+            choices=category_choices(),
             candidates=credits.credit_candidates(conn, item_id),
+            order=order if order["n"] else None,
+            same_merchant=same_merchant,
+            count_locked=locked is not None,
+            note=note,
         )
+
+    @app.get("/transactions/{item_id}/edit", response_class=HTMLResponse)
+    def edit_row(request: Request, conn: Conn, user: User, item_id: int):
+        return render_editor(request, conn, item_id)
+
+    @app.post("/transactions/{item_id}/counted", response_class=HTMLResponse)
+    def set_counted(
+        request: Request,
+        conn: Conn,
+        user: User,
+        item_id: int,
+        counted: Annotated[str, Form()] = "",
+    ):
+        """Exclude a whole bank row from spending (e.g. a transfer), or count it again."""
+        row = _row_context(conn, item_id)
+        if row["status"] not in ("active", "excluded"):
+            raise HTTPException(400, f"can't change a {row['status']} transaction")
+        if conn.execute(
+            "SELECT 1 FROM credit_links cl JOIN line_items e ON e.id = cl.expense_item_id "
+            "WHERE cl.credit_bank_id = ? OR e.bank_txn_id = ?",
+            (row["bank_txn_id"], row["bank_txn_id"]),
+        ).fetchone():
+            raise HTTPException(400, "unlink its refund or reimbursement first")
+        status = "active" if counted == "1" else "excluded"
+        with conn:
+            conn.execute(
+                "UPDATE bank_transactions SET status = ? WHERE id = ?",
+                (status, row["bank_txn_id"]),
+            )
+            conn.execute(
+                "UPDATE line_items SET updated_by = ?, updated_at = ? WHERE bank_txn_id = ?",
+                (user, db.now_iso(), row["bank_txn_id"]),
+            )
+            db.audit(conn, user, "set-status", f"bank {row['bank_txn_id']} -> {status}")
+        note = "Counts toward spending" if status == "active" else "Not counted as spending"
+        return render_editor(request, conn, item_id, note)
 
     @app.post("/transactions/{item_id}/reimbursable", response_class=HTMLResponse)
     def mark_reimbursable(
@@ -467,7 +525,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with conn:
             credits.set_reimbursable(conn, item_id, flag == "1", user)
         note = "Won't count toward budgets" if flag == "1" else "Counts toward budgets again"
-        return render(request, "_txn_row.html", r=_row_context(conn, item_id), note=note)
+        return render_editor(request, conn, item_id, note)
 
     @app.post("/transactions/{item_id}/link", response_class=HTMLResponse)
     def link_credit_route(
@@ -485,7 +543,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 credits.link_credit(conn, credit_bank_id, item_id, kind, "user", user)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return render(request, "_txn_row.html", r=_row_context(conn, item_id), note="Linked")
+        return render_editor(request, conn, item_id, "Linked")
 
     @app.post("/transactions/{item_id}/unlink", response_class=HTMLResponse)
     def unlink_credit_route(
@@ -499,7 +557,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             credits.unlink_credit(conn, credit_bank_id, user)
         if queries.line_item_row(conn, item_id) is None:
             return HTMLResponse("")  # the credit's own row went away with the link
-        return render(request, "_txn_row.html", r=_row_context(conn, item_id), note="Unlinked")
+        return render_editor(request, conn, item_id, "Unlinked")
 
     @app.get("/transactions/{item_id}/row", response_class=HTMLResponse)
     def show_row(request: Request, conn: Conn, user: User, item_id: int):
@@ -511,10 +569,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn: Conn,
         user: User,
         item_id: int,
-        choice: Annotated[str, Form()],
+        category: Annotated[str, Form()] = "",
+        subcategory: Annotated[str, Form()] = "",
+        choice: Annotated[str, Form()] = "",
         apply_all: Annotated[str | None, Form()] = None,
     ):
-        category, _, subcategory = choice.partition("|")
+        if choice:  # older single-select form: "Category|Subcategory"
+            category, _, subcategory = choice.partition("|")
         ok, message = validate_category_choice(category, subcategory, taxonomy())
         if not ok:
             raise HTTPException(400, message)

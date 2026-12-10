@@ -31,6 +31,19 @@
 {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
 {% block content %}{% endblock %}
 </main>
+<div id="toast" role="alert" hidden></div>
+<script>
+// Show HTMX request errors instead of failing silently.
+document.addEventListener('htmx:responseError', (e) => {
+  let msg = e.detail.xhr.responseText;
+  try { msg = JSON.parse(msg).detail || msg; } catch (_) {}
+  const t = document.getElementById('toast');
+  t.textContent = "Couldn't save: " + (msg || e.detail.xhr.status);
+  t.hidden = false;
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.hidden = true; }, 6000);
+});
+</script>
 {% block scripts %}{% endblock %}
 </body>
 </html>
