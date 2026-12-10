@@ -33,7 +33,7 @@ from expense_tracker import credits, db, ingest, plaid
 from expense_tracker.budgeting import add_months, month_progress, suggest_budget
 from expense_tracker.config import load_categories, load_config, load_exclude_patterns, load_rules
 from expense_tracker.taxonomy import validate_category_choice
-from expense_tracker.web import auth, queries
+from expense_tracker.web import auth, month_report, queries
 
 logger = logging.getLogger(__name__)
 
@@ -765,6 +765,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ytd_budget=sum(r["ytd_budget"] for r in rows),
             ytd_spent=sum(r["ytd_spent"] for r in rows),
         )
+
+    @app.get("/reports/month", response_class=HTMLResponse)
+    def report_month(request: Request, conn: Conn, user: User, month: str | None = None):
+        month = valid_month(month or add_months(today().strftime("%Y-%m"), -1))
+        report = month_report.build(
+            conn,
+            month,
+            category_names(),
+            NON_SPEND_CATEGORIES,
+            today().strftime("%Y-%m"),
+        )
+        return render(request, "report_month.html", month=month, r=report)
 
     @app.get("/reports/trends", response_class=HTMLResponse)
     def report_trends(request: Request, conn: Conn, user: User, months: int = 12):

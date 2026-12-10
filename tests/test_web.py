@@ -363,3 +363,56 @@ def test_dashboard_expands_category_into_subcategories(
     assert 'class="expander"' in page
     assert re.search(r'<tr class="subrow" data-subs="[bu]\d+" hidden>', page)
     assert "category=Food%20%26%20Dining&subcategory=Restaurant" in page
+
+
+def test_month_report(client: TestClient, settings: Settings) -> None:
+    from expense_tracker.web import month_report
+
+    client.post("/imports/commit", data={"token": _upload(client)})
+    client.post("/budgets", data={"month": "2026-01", "budget::Food & Dining": "10"})
+    from expense_tracker import credits
+
+    conn = db.connect(settings.db_path)
+    with conn:
+        items = {
+            r["merchant"]: r["id"]
+            for r in conn.execute("SELECT li.id, li.merchant FROM line_items li")
+        }
+        conn.execute(
+            "UPDATE line_items SET is_recurring = 1 WHERE id = ?", (items["STARBUCKS STORE 4567"],)
+        )
+        credits.set_reimbursable(conn, items["KING SOOPERS #123"], True, "lavie")
+        refund_bank = conn.execute(
+            "SELECT bank_txn_id FROM line_items WHERE id = ?", (items["AMAZON.COM REFUND"],)
+        ).fetchone()[0]
+        credits.link_credit(
+            conn, refund_bank, items["CHIPOTLE MEXICAN GRIL"], "return", "user", "lavie"
+        )
+    page = client.get("/reports/month?month=2026-01")
+    assert page.status_code == 200, page.text[:500]
+    text = page.text
+    for heading in ("Budget vs actual", "Largest purchases", "By account", "Data quality"):
+        assert heading in text
+    assert "month to date" in text  # settings.today is 2026-01-20
+    assert "Recurring charges" in text and "Waiting to be reimbursed" in text
+    assert "return · bought 2026-01-15" in text
+
+    report = month_report.build(
+        conn, "2026-01", ["Food & Dining", "Shopping"], {"Income"}, "2026-02"
+    )
+    from expense_tracker.web import queries
+
+    for line in report.lines:
+        assert (
+            line.spent
+            == queries.budget_status(conn, "2026-01", [line.category])[line.category].spent
+        )
+        assert sum(c for _, c in line.subs) == line.spent
+    assert report.total == sum(line.spent for line in report.lines)
+    assert report.complete
+    food = next(line for line in report.lines if line.category == "Food & Dining")
+    if food.spent > 1000:
+        assert food in report.over_budget
+    # Default month is last month; the empty previous month still renders.
+    assert client.get("/reports/month").status_code == 200
+    assert client.get("/reports/month?month=2025-11").status_code == 200

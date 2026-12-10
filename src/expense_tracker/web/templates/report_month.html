@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+{% block title %}{{ month|month_label }} report{% endblock %}
+{% block head %}<script src="/static/chart.umd.min.js"></script>{% include "_chart_palette.html" %}{% endblock %}
+{% block content %}
+{% macro pct(a, b) -%}{% if b > 0 %}{{ '%+.0f%%'|format((a - b) / b * 100) }}{% else %}—{% endif %}{%- endmacro %}
+{% macro txn_link(cat, sub='') -%}/transactions?month={{ month }}&category={{ cat|urlencode }}{% if sub %}&subcategory={{ sub|urlencode }}{% endif %}{%- endmacro %}
+<h1>{{ month|month_label }} report{% if not r.complete %} <span class="chip">month to date</span>{% endif %}</h1>
+<div class="no-print">
+{% include "_report_tabs.html" %}
+<div class="filters">
+  <a class="btn secondary" href="?month={{ add_months(month, -1) }}">‹ {{ add_months(month, -1)|month_label }}</a>
+  <strong>{{ month|month_label }}</strong>
+  <a class="btn secondary" href="?month={{ add_months(month, 1) }}">{{ add_months(month, 1)|month_label }} ›</a>
+  <button class="secondary" onclick="window.print()">Print / save as PDF</button>
+</div>
+</div>
+
+<div class="grid kpis">
+  <div class="panel kpi"><div class="label">Spent</div><div class="value">{{ r.total|money0 }}</div>
+    <div class="small {{ 'bad' if r.total > r.prev_total else 'good' }}">{{ pct(r.total, r.prev_total) }} vs {{ r.prev_month|month_label }} ({{ r.prev_total|money0 }})</div></div>
+  <div class="panel kpi"><div class="label">3-month average</div><div class="value">{{ r.avg3_total|money0 }}</div>
+    <div class="small {{ 'bad' if r.total > r.avg3_total else 'good' }}">{{ pct(r.total, r.avg3_total) }} this month</div></div>
+  {% if r.budget_total %}<div class="panel kpi"><div class="label">Budgeted categories</div><div class="value">{{ r.budgeted_spent|money0 }} <span class="muted small">of {{ r.budget_total|money0 }}</span></div>
+    <div class="small {{ 'bad' if r.budgeted_spent > r.budget_total else 'good' }}">{{ (r.budget_total - r.budgeted_spent)|money0 }} {{ 'left' if r.budgeted_spent <= r.budget_total else 'over' }}</div></div>{% endif %}
+  {% if r.income %}<div class="panel kpi"><div class="label">Income recorded</div><div class="value">{{ r.income|money0 }}</div>
+    <div class="small">{{ (r.income - r.total)|money0 }} after spending</div></div>{% endif %}
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Summary</h2>
+  <ul class="brief">
+    <li>Spending was <strong>{{ r.total|money0 }}</strong>{% if r.prev_total %}, {{ 'up' if r.total >= r.prev_total else 'down' }} {{ (r.total - r.prev_total)|abs|money0 }} from {{ r.prev_month|month_label }}{% endif %}{% if r.avg3_total %} and {{ 'above' if r.total > r.avg3_total else 'below' }} the 3-month average of {{ r.avg3_total|money0 }}{% endif %}.</li>
+    {% if r.lines %}<li>Biggest categories: {% for l in r.lines[:3] %}{{ l.category }} {{ l.spent|money0 }}{{ ', ' if not loop.last }}{% endfor %}.</li>{% endif %}
+    {% if r.movers_up %}<li>Largest increase: {{ r.movers_up[0].category }} (+{{ r.movers_up[0].change|money0 }}).{% if r.movers_down %} Largest decrease: {{ r.movers_down[0].category }} ({{ r.movers_down[0].change|money0 }}).{% endif %}</li>{% endif %}
+    {% if r.over_budget %}<li class="bad">Over budget: {% for l in r.over_budget %}{{ l.category }} by {{ (-l.remaining)|money0 }}{{ ', ' if not loop.last }}{% endfor %}.</li>
+    {% elif r.budget_total %}<li class="good">Every budgeted category is within budget.</li>{% endif %}
+    {% if r.credits %}<li>{{ r.credits|length }} return(s)/reimbursement(s) totalling {{ r.credits|sum(attribute='amount_cents')|money0 }} came back this month.</li>{% endif %}
+  </ul>
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Budget vs actual</h2>
+  <table>
+    <thead><tr><th>Category</th><th class="num">Spent</th><th class="num">Budget (incl. carry)</th><th class="num">Left</th><th class="num">{{ r.prev_month|month_label }}</th><th class="num">Change</th><th class="num">3-mo avg</th></tr></thead>
+    <tbody>
+    {% for l in r.lines %}
+      <tr>
+        <td>{% if l.subs and (l.subs|length > 1 or l.subs[0][0]) %}<button type="button" class="expander no-print" aria-expanded="false" onclick="toggleSubs(this, 'c{{ loop.index }}')">▸</button>{% else %}<span class="expander-space"></span>{% endif %}<a href="{{ txn_link(l.category) }}">{{ l.category }}</a></td>
+        <td class="num">{{ l.spent|money0 }}</td>
+        <td class="num">{{ l.available|money0 if l.has_budget else '—' }}</td>
+        <td class="num {{ ('bad' if l.remaining < 0 else 'good') if l.has_budget }}">{{ l.remaining|money0 if l.has_budget else '' }}</td>
+        <td class="num muted">{{ l.prev|money0 }}</td>
+        <td class="num {{ 'bad' if l.change > 0 else ('good' if l.change < 0) }}">{{ ('+' if l.change > 0 else '') ~ (l.change|money0) if l.change else '' }}</td>
+        <td class="num muted">{{ l.avg3|money0 }}</td>
+      </tr>
+      {% if l.subs and (l.subs|length > 1 or l.subs[0][0]) %}{% for sub, cents in l.subs %}
+      <tr class="subrow" data-subs="c{{ loop.index0 }}-{{ l.category }}" hidden>
+        <td class="small">{% if sub %}<a href="{{ txn_link(l.category, sub) }}">{{ sub }}</a>{% else %}<span class="muted">(no subcategory)</span>{% endif %}</td>
+        <td class="num small">{{ cents|money0 }}</td><td colspan="5"></td>
+      </tr>
+      {% endfor %}{% endif %}
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><th>Total</th><th class="num">{{ r.total|money0 }}</th><th class="num">{{ r.budget_total|money0 if r.budget_total else '' }}</th><th></th><th class="num">{{ r.prev_total|money0 }}</th><th class="num">{{ ('+' if r.total > r.prev_total else '') ~ ((r.total - r.prev_total)|money0) }}</th><th class="num">{{ r.avg3_total|money0 }}</th></tr></tfoot>
+  </table>
+</div>
+
+<div class="grid two">
+  <div class="panel"><h2 style="margin-top:0">By category: {{ month|month_label }} vs {{ r.prev_month|month_label }}</h2><canvas id="cats" height="220"></canvas></div>
+  <div class="panel">
+    <h2 style="margin-top:0">Biggest movers</h2>
+    <table><tbody>
+      {% for l in r.movers_up %}<tr><td><a href="{{ txn_link(l.category) }}">{{ l.category }}</a></td><td class="num bad">+{{ l.change|money0 }}</td><td class="num muted small">{{ l.prev|money0 }} → {{ l.spent|money0 }}</td></tr>{% endfor %}
+      {% for l in r.movers_down %}<tr><td><a href="{{ txn_link(l.category) }}">{{ l.category }}</a></td><td class="num good">{{ l.change|money0 }}</td><td class="num muted small">{{ l.prev|money0 }} → {{ l.spent|money0 }}</td></tr>{% endfor %}
+      {% if not r.movers_up and not r.movers_down %}<tr><td class="muted">No change.</td></tr>{% endif %}
+    </tbody></table>
+    <h2>Top subcategories</h2>
+    <table><tbody>
+      {% for cat, sub, cents in r.top_subcategories %}<tr><td><a href="{{ txn_link(cat, sub) }}">{{ cat }}{% if sub %}: {{ sub }}{% endif %}</a></td><td class="num">{{ cents|money0 }}</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Largest purchases</h2>
+  <table>
+    <thead><tr><th>Date</th><th>What</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
+    <tbody>
+    {% for t in r.largest %}<tr><td class="nowrap">{{ t.txn_date }}</td><td>{{ t.bank_merchant }}{% if t.seq %}<div class="small muted">{{ t.description }}</div>{% endif %}</td>
+      <td class="small">{{ t.category }}{% if t.subcategory %}: {{ t.subcategory }}{% endif %}</td><td class="small muted">{{ t.account }}</td><td class="num">{{ t.amount_cents|money }}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">No purchases.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="grid two">
+  <div class="panel">
+    <h2 style="margin-top:0">By account</h2>
+    <table><tbody>
+      {% for account, cents, n in r.by_account %}<tr><td>{{ account }}</td><td class="num muted small">{{ n }} txns</td><td class="num">{{ cents|money0 }}</td></tr>{% endfor %}
+    </tbody></table>
+    {% if r.recurring %}
+    <h2>Recurring charges</h2>
+    <table><tbody>
+      {% for merchant, cat, cents in r.recurring %}<tr><td>{{ merchant }}<div class="small muted">{{ cat }}</div></td><td class="num">{{ cents|money }}</td></tr>{% endfor %}
+      <tr><th>Total</th><th class="num">{{ r.recurring|sum(attribute=2)|money }}</th></tr>
+    </tbody></table>
+    {% endif %}
+  </div>
+  <div class="panel">
+    <h2 style="margin-top:0">Returns &amp; reimbursements</h2>
+    {% if r.credits %}
+    <table><tbody>
+      {% for c in r.credits %}<tr><td class="nowrap small">{{ c.txn_date }}</td><td>{{ c.what }}<div class="small muted">{{ 'return' if c.kind == 'return' else 'reimbursement' }} · bought {{ c.bought }} · {{ c.category }}{% if c.subcategory %}: {{ c.subcategory }}{% endif %}</div></td><td class="num good">+{{ c.amount_cents|money }}</td></tr>{% endfor %}
+    </tbody></table>
+    {% else %}<p class="muted">None this month.</p>{% endif %}
+    {% if r.reimbursable %}
+    <h2>Waiting to be reimbursed</h2>
+    <table><tbody>
+      {% for t in r.reimbursable %}<tr><td class="nowrap small">{{ t.txn_date }}</td><td>{{ t.what }}</td><td class="num">{{ t.amount_cents|money }}</td><td class="small {{ 'good' if t.paid else 'warn' }}">{{ 'paid back' if t.paid else 'outstanding' }}</td></tr>{% endfor %}
+    </tbody></table>
+    <p class="small muted">Reimbursable purchases don't count toward budgets.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Data quality</h2>
+  <ul class="brief">
+    <li class="{{ 'warn' if r.quality.uncategorized }}">{{ r.quality.uncategorized }} uncategorized item(s){% if r.quality.uncategorized %} — <a href="/transactions?month={{ month }}&uncategorized=1">review</a>{% endif %}</li>
+    <li class="{{ 'warn' if r.quality.no_subcategory }}">{{ r.quality.no_subcategory }} item(s) without a subcategory</li>
+    <li class="{{ 'warn' if r.quality.not_itemized }}">{{ r.quality.not_itemized }} Amazon/Target/Venmo charge(s) not broken into items{% if r.quality.not_itemized %} — run <code>expense enrich</code>{% endif %}</li>
+    {% if r.quality.pending %}<li class="warn">{{ r.quality.pending }} pending charge(s) that may still change</li>{% endif %}
+    <li class="muted">{{ r.quality.excluded }} row(s) excluded as transfers, card payments or income. Spending is net of refunds; transfers and reimbursable purchases aren't counted.</li>
+  </ul>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function toggleSubs(btn, key) {
+  const open = btn.getAttribute('aria-expanded') !== 'true';
+  btn.setAttribute('aria-expanded', open);
+  btn.textContent = open ? '▾' : '▸';
+  let row = btn.closest('tr').nextElementSibling;
+  while (row && row.classList.contains('subrow')) { row.hidden = !open; row = row.nextElementSibling; }
+}
+budgetChartDefaults();
+const lines = {{ r.lines[:12]|map(attribute='category')|list|tojson }};
+const cur = {{ r.lines[:12]|map(attribute='spent')|list|tojson }};
+const prev = {{ r.lines[:12]|map(attribute='prev')|list|tojson }};
+new Chart(document.getElementById('cats'), {
+  type: 'bar',
+  data: { labels: lines, datasets: [
+    { label: {{ (month|month_label)|tojson }}, data: cur.map(v => v / 100), backgroundColor: BUDGET_PALETTE[0] },
+    { label: {{ (r.prev_month|month_label)|tojson }}, data: prev.map(v => v / 100), backgroundColor: BUDGET_PALETTE[8] },
+  ] },
+  options: { indexAxis: 'y', responsive: true,
+    plugins: { tooltip: { callbacks: { label: c => `${c.dataset.label}: ${budgetMoney(c.raw)}` } }, legend: { position: 'bottom' } },
+    scales: { x: { ticks: { callback: v => budgetMoney(v) } } } }
+});
+</script>
+{% endblock %}

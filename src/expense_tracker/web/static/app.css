@@ -154,3 +154,11 @@ details summary { cursor: pointer; color: var(--muted); }
 .expander-space { display: inline-block; width: 16px; }
 tr.subrow td:first-child { padding-left: 28px; }
 .credit-tools { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+ul.brief { margin: 0; padding-left: 18px; line-height: 1.6; }
+@media print {
+  nav, header, .no-print, .flash, .expander { display: none !important; }
+  tr.subrow { display: table-row !important; }
+  .panel { break-inside: avoid; box-shadow: none; border: 1px solid #ccc; }
+  body { background: #fff; color: #000; }
+  .grid.two { grid-template-columns: 1fr 1fr; }
+}
