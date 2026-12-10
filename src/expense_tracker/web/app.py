@@ -369,6 +369,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             forecast=forecast,
             freshness=queries.account_freshness(conn),
             uncategorized=uncategorized,
+            subs=queries.month_subcategories(conn, month),
             has_budgets=queries.first_budget_month(conn) is not None,
         )
 

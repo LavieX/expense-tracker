@@ -1,6 +1,23 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
 {% block content %}
+{% macro toggle(category, key) -%}
+{%- if subs.get(category) and (subs[category]|length > 1 or subs[category][0][0]) -%}
+<button type="button" class="expander" aria-expanded="false" title="Show subcategories" onclick="toggleSubs(this, '{{ key }}')">▸</button>
+{%- else -%}<span class="expander-space"></span>{%- endif -%}
+{%- endmacro %}
+{% macro sub_rows(category, key, before, after) -%}
+{%- if subs.get(category) and (subs[category]|length > 1 or subs[category][0][0]) -%}
+{%- for sub, cents in subs[category] %}
+      <tr class="subrow" data-subs="{{ key }}" hidden>
+        <td class="small">{% if sub %}<a href="/transactions?month={{ month }}&category={{ category|urlencode }}&subcategory={{ sub|urlencode }}">{{ sub }}</a>{% else %}<span class="muted">(no subcategory)</span>{% endif %}</td>
+        {% if before %}<td colspan="{{ before }}"></td>{% endif %}
+        <td class="num small">{{ cents|money0 }}</td>
+        {% if after %}<td colspan="{{ after - 1 }}"></td>{% endif %}
+      </tr>
+{%- endfor %}
+{%- endif -%}
+{%- endmacro %}
 <h1>{{ month|month_label }}</h1>
 {% include "_month_nav.html" %}
 
@@ -32,7 +49,7 @@
       {% set pct = (s.spent / s.available * 100) if s.available > 0 else (100 if s.spent > 0 else 0) %}
       {% set cls = 'bad' if s.remaining < 0 else ('warn' if pct > progress*100 + 10 else '') %}
       <tr>
-        <td><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.category }}</a>
+        <td>{{ toggle(s.category, 'b' ~ loop.index) }}<a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.category }}</a>
           {% if s.rollover %}<span class="chip" title="Underspend rolls over">↻</span>{% endif %}
           {% if s.carried_in < 0 %}<div class="small bad">{{ s.carried_in|money0 }} overspend carried in</div>
           {% elif s.carried_in > 0 %}<div class="small good">+{{ s.carried_in|money0 }} rolled over</div>{% endif %}
@@ -43,6 +60,7 @@
         <td class="num">{{ s.available|money0 }}</td>
         <td class="num {{ 'bad' if s.remaining < 0 else 'good' }}">{{ s.remaining|money0 }}</td>
       </tr>
+      {{ sub_rows(s.category, 'b' ~ loop.index, 1, 3) }}
     {% else %}
       <tr><td colspan="5" class="muted">No budgets for this month.</td></tr>
     {% endfor %}
@@ -52,8 +70,9 @@
   <h2>Unbudgeted spending</h2>
   <table><tbody>
   {% for s in unbudgeted %}
-    <tr><td><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.category }}</a></td>
+    <tr><td>{{ toggle(s.category, 'u' ~ loop.index) }}<a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.category }}</a></td>
       <td class="num"><a href="/transactions?month={{ month }}&category={{ s.category|urlencode }}">{{ s.spent|money0 }}</a></td></tr>
+    {{ sub_rows(s.category, 'u' ~ loop.index, 0, 0) }}
   {% endfor %}
   </tbody></table>
   {% endif %}
@@ -79,4 +98,12 @@
   </div>
 </div>
 </div>
+<script>
+function toggleSubs(btn, key) {
+  const open = btn.getAttribute('aria-expanded') !== 'true';
+  btn.setAttribute('aria-expanded', open);
+  btn.textContent = open ? '▾' : '▸';
+  document.querySelectorAll('tr[data-subs="' + key + '"]').forEach(r => { r.hidden = !open; });
+}
+</script>
 {% endblock %}

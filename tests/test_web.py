@@ -336,3 +336,30 @@ def test_ai_status_on_transactions_page(settings: Settings) -> None:
     page = client.get("/transactions").text
     assert re.search(r"Categorize \d+ uncategorized with AI", page)
     assert "Last AI run just now: 36 line items" in page
+
+
+def test_dashboard_expands_category_into_subcategories(
+    client: TestClient, settings: Settings
+) -> None:
+    from expense_tracker.web import queries
+
+    client.post("/imports/commit", data={"token": _upload(client)})
+    conn = db.connect(settings.db_path)
+    with conn:
+        conn.execute(
+            "UPDATE line_items SET category = 'Food & Dining', subcategory = 'Coffee Shops' "
+            "WHERE merchant LIKE 'STARBUCKS%'"
+        )
+        conn.execute(
+            "UPDATE line_items SET category = 'Food & Dining', subcategory = 'Restaurant' "
+            "WHERE merchant LIKE 'CHIPOTLE%'"
+        )
+    subs = dict(queries.month_subcategories(conn, "2026-01")["Food & Dining"])
+    assert subs["Restaurant"] == 1250 and subs["Coffee Shops"] == 575
+    status = queries.budget_status(conn, "2026-01", ["Food & Dining"])["Food & Dining"]
+    assert sum(subs.values()) == status.spent
+
+    page = client.get("/?month=2026-01").text
+    assert 'class="expander"' in page
+    assert re.search(r'<tr class="subrow" data-subs="[bu]\d+" hidden>', page)
+    assert "category=Food%20%26%20Dining&subcategory=Restaurant" in page

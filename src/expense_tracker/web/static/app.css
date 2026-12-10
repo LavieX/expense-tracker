@@ -150,3 +150,6 @@ details summary { cursor: pointer; color: var(--muted); }
 .scroll table th:first-child, .scroll table td:first-child {
   position: sticky; left: 0; background: var(--panel); z-index: 1;
 }
+.expander { border: 0; background: none; padding: 0 4px 0 0; color: var(--muted); cursor: pointer; font-size: 12px; width: 16px; }
+.expander-space { display: inline-block; width: 16px; }
+tr.subrow td:first-child { padding-left: 28px; }

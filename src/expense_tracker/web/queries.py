@@ -46,6 +46,23 @@ def spent_by_month_category(
     return {(m, c): int(total) for m, c, total in rows}
 
 
+def month_subcategories(conn: sqlite3.Connection, month: str) -> dict[str, list[tuple[str, int]]]:
+    """Net spending per subcategory for every category in *month*, largest first.
+
+    Uses the same rows as the budget numbers, so a category's subcategories add
+    up to its spent figure. A blank subcategory is returned as ``""``.
+    """
+    out: dict[str, list[tuple[str, int]]] = {}
+    for category, sub, total in conn.execute(
+        f"SELECT li.category, li.subcategory, -SUM(li.amount_cents) AS t {ACTIVE_ITEMS} "
+        "AND substr(b.txn_date, 1, 7) = ? GROUP BY li.category, li.subcategory "
+        "ORDER BY li.category, t DESC",
+        (month,),
+    ):
+        out.setdefault(category, []).append((sub or "", int(total)))
+    return out
+
+
 def spent_by_subcategory(conn: sqlite3.Connection, month_start: str, month_end: str, category: str):
     """Net spending per subcategory of *category* over a month range."""
     return [
