@@ -193,6 +193,27 @@ _MIGRATIONS: list[str] = [
         kind         TEXT NOT NULL CHECK (kind IN ('created', 'matched'))
     );
     """,
+    # 4: returns and reimbursements
+    """
+    -- Reimbursable: someone else will pay this back, so it doesn't count
+    -- toward budgets (nor does the credit that later pays it back).
+    ALTER TABLE line_items ADD COLUMN reimbursable INTEGER NOT NULL DEFAULT 0;
+
+    -- A credit (refund, reimbursement) paying back a purchased line item.
+    -- The credit takes the item's category so the two net out.
+    CREATE TABLE credit_links (
+        credit_bank_id   INTEGER PRIMARY KEY
+                         REFERENCES bank_transactions(id) ON DELETE CASCADE,
+        expense_item_id  INTEGER NOT NULL REFERENCES line_items(id) ON DELETE CASCADE,
+        kind             TEXT NOT NULL CHECK (kind IN ('return', 'reimbursement')),
+        matched_by       TEXT NOT NULL CHECK (matched_by IN ('auto', 'user')),
+        prev_status      TEXT,          -- credit's status before linking (restored on unlink)
+        created_item     INTEGER NOT NULL DEFAULT 0,  -- linking created its line item
+        created_by       TEXT,
+        created_at       TEXT NOT NULL
+    );
+    CREATE INDEX ix_credit_links_expense ON credit_links (expense_item_id);
+    """,
 ]
 
 

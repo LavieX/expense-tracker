@@ -4,6 +4,13 @@
     {% if r.seq %}<div class="small muted">{{ r.source or r.merchant }} item: {{ r.description }}</div>{% endif %}
     {% if r.status != 'active' %}<span class="chip excluded">{{ r.status }}</span>{% endif %}
     {% if r.pending %}<span class="chip" title="Not yet posted by the bank; the amount can still change">pending</span>{% endif %}
+    {% if r.reimbursable %}<span class="chip" title="Someone will pay this back; it doesn't count toward budgets">reimbursable</span>{% endif %}
+    {% if r.paid_back %}{% for p in r.paid_back.split(';') %}{% set parts = p.split('|') %}
+      <div class="small good">{{ 'Returned' if parts[1] == 'return' else 'Reimbursed' }}: {{ parts[3]|int|money }} on {{ parts[2] }}</div>
+    {% endfor %}{% endif %}
+    {% if r.pays_back %}{% set parts = r.pays_back.split('|', 2) %}
+      <div class="small muted">{{ 'Refund' if parts[0] == 'return' else 'Pays back' }} for {{ parts[2] }} ({{ parts[1] }})</div>
+    {% endif %}
   </td>
   <td class="small muted">{{ r.account }}</td>
   <td class="num {{ 'good' if r.amount_cents > 0 }}">{{ r.amount_cents|money }}</td>
@@ -24,6 +31,36 @@
       <button>Save</button>
       <a href="#" class="small" hx-get="/transactions/{{ r.id }}/row" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">cancel</a>
     </form>
+    {% if r.amount_cents < 0 %}
+    <div class="credit-tools small">
+      <form class="inline" hx-post="/transactions/{{ r.id }}/reimbursable" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
+        <input type="hidden" name="flag" value="{{ '' if r.reimbursable else '1' }}">
+        <button class="secondary" title="Someone else will pay this back: stop counting it (and its reimbursement) toward budgets">{{ 'Count toward budgets again' if r.reimbursable else 'Mark reimbursable' }}</button>
+      </form>
+      {% if candidates %}
+      <form class="inline" hx-post="/transactions/{{ r.id }}/link" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
+        <label>Paid back by
+        <select name="credit_bank_id" aria-label="Credit that pays this back">
+          {% for c in candidates %}<option value="{{ c.id }}">{{ c.txn_date }} · {{ c.amount_cents|money }} · {{ c.merchant[:40] }}{% if c.status != 'active' %} ({{ c.status }}){% endif %}</option>{% endfor %}
+        </select></label>
+        <select name="kind" aria-label="Kind"><option value="reimbursement">reimbursement</option><option value="return" {{ 'selected' if r.source in ('Amazon', 'Target') }}>return</option></select>
+        <button class="secondary">Link</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% if r.paid_back %}{% for p in r.paid_back.split(';') %}{% set parts = p.split('|') %}
+      <form class="inline small" hx-post="/transactions/{{ r.id }}/unlink" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
+        <input type="hidden" name="credit_bank_id" value="{{ parts[0] }}">
+        {{ 'Returned' if parts[1] == 'return' else 'Reimbursed' }} {{ parts[3]|int|money }} on {{ parts[2] }} <button class="secondary">Unlink</button>
+      </form>
+    {% endfor %}{% endif %}
+    {% if r.pays_back %}
+      <form class="inline small" hx-post="/transactions/{{ r.id }}/unlink" hx-target="#item-{{ r.id }}" hx-swap="outerHTML">
+        <input type="hidden" name="credit_bank_id" value="{{ r.bank_txn_id }}">
+        Linked as {{ r.pays_back.split('|')[0] }} <button class="secondary">Unlink</button>
+      </form>
+    {% endif %}
     {% if note %}<span class="row-note">{{ note }}</span>{% endif %}
   </td>
   {% else %}

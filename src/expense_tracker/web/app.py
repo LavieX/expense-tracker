@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from expense_tracker import db, ingest, plaid
+from expense_tracker import credits, db, ingest, plaid
 from expense_tracker.budgeting import add_months, month_progress, suggest_budget
 from expense_tracker.config import load_categories, load_config, load_exclude_patterns, load_rules
 from expense_tracker.taxonomy import validate_category_choice
@@ -437,12 +437,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     def _row_context(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row:
-        row = conn.execute(
-            "SELECT li.*, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
-            "b.amount_cents AS bank_amount_cents, b.status FROM line_items li "
-            "JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE li.id = ?",
-            (item_id,),
-        ).fetchone()
+        row = queries.line_item_row(conn, item_id)
         if row is None:
             raise HTTPException(404)
         return row
@@ -455,7 +450,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             r=_row_context(conn, item_id),
             choices=category_choices(),
             editing=True,
+            candidates=credits.credit_candidates(conn, item_id),
         )
+
+    @app.post("/transactions/{item_id}/reimbursable", response_class=HTMLResponse)
+    def mark_reimbursable(
+        request: Request,
+        conn: Conn,
+        user: User,
+        item_id: int,
+        flag: Annotated[str, Form()] = "",
+    ):
+        row = _row_context(conn, item_id)
+        if row["amount_cents"] >= 0:
+            raise HTTPException(400, "only purchases can be reimbursable")
+        with conn:
+            credits.set_reimbursable(conn, item_id, flag == "1", user)
+        note = "Won't count toward budgets" if flag == "1" else "Counts toward budgets again"
+        return render(request, "_txn_row.html", r=_row_context(conn, item_id), note=note)
+
+    @app.post("/transactions/{item_id}/link", response_class=HTMLResponse)
+    def link_credit_route(
+        request: Request,
+        conn: Conn,
+        user: User,
+        item_id: int,
+        credit_bank_id: Annotated[int, Form()],
+        kind: Annotated[str, Form()] = "reimbursement",
+    ):
+        if kind not in ("return", "reimbursement"):
+            raise HTTPException(400, "kind must be return or reimbursement")
+        try:
+            with conn:
+                credits.link_credit(conn, credit_bank_id, item_id, kind, "user", user)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return render(request, "_txn_row.html", r=_row_context(conn, item_id), note="Linked")
+
+    @app.post("/transactions/{item_id}/unlink", response_class=HTMLResponse)
+    def unlink_credit_route(
+        request: Request,
+        conn: Conn,
+        user: User,
+        item_id: int,
+        credit_bank_id: Annotated[int, Form()],
+    ):
+        with conn:
+            credits.unlink_credit(conn, credit_bank_id, user)
+        if queries.line_item_row(conn, item_id) is None:
+            return HTMLResponse("")  # the credit's own row went away with the link
+        return render(request, "_txn_row.html", r=_row_context(conn, item_id), note="Unlinked")
 
     @app.get("/transactions/{item_id}/row", response_class=HTMLResponse)
     def show_row(request: Request, conn: Conn, user: User, item_id: int):
@@ -920,6 +964,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return RedirectResponse("/imports", status_code=303)
         with conn:
             conn.execute("DELETE FROM staged_uploads WHERE token = ?", (token,))
+        credits.match_returns(conn, user)
         pending = sum(1 for r in preview.rows if r.state == "new" and r.category == UNCATEGORIZED)
         message = (
             f"Imported {staged['filename']}: {preview.count('new')} new, "
@@ -970,6 +1015,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     load_exclude_patterns(settings.root),
                     username,
                 )
+                credits.match_returns(conn, username)
             finally:
                 conn.close()
             if result.counts.get("new"):
@@ -1149,6 +1195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             load_rules(settings.root),
             user,
         )
+        returns = credits.match_returns(conn, user)
         llm_started = result.items > result.categorized and start_llm(user)
         return JSONResponse(
             {
@@ -1157,6 +1204,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "categorized": result.categorized,
                 "skipped": result.skipped,
                 "llm_started": llm_started,
+                "returns_linked": returns,
                 "warnings": result.warnings,
             }
         )
@@ -1170,6 +1218,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload = await request.json()
         user = request.headers.get("x-budget-user") or "sync"
         result = apply_payload(conn, payload, user)
+        credits.match_returns(conn, user)
         return JSONResponse(
             {
                 "updated": result.updated,

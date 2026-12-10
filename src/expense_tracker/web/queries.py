@@ -20,7 +20,11 @@ from expense_tracker.budgeting import CategoryMonth, add_months, compute_categor
 ACTIVE_ITEMS = (
     "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id "
     "WHERE b.status = 'active' "
-    "AND NOT (li.category = 'Miscellaneous' AND li.subcategory = 'Transfers')"
+    "AND NOT (li.category = 'Miscellaneous' AND li.subcategory = 'Transfers') "
+    # Reimbursable expenses don't count, nor do the credits paying them back.
+    "AND li.reimbursable = 0 "
+    "AND NOT EXISTS (SELECT 1 FROM credit_links cl JOIN line_items e "
+    "ON e.id = cl.expense_item_id WHERE cl.credit_bank_id = b.id AND e.reimbursable = 1)"
 )
 
 
@@ -260,6 +264,35 @@ def spent_for_filter(conn: sqlite3.Connection, f: TxnFilter) -> int:
     return int(row.fetchone()[0])
 
 
+ROW_COLUMNS = (
+    "li.*, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
+    "b.amount_cents AS bank_amount_cents, b.status, "
+    "EXISTS (SELECT 1 FROM plaid_transactions p WHERE p.bank_txn_id = b.id "
+    "AND p.pending = 1 AND p.removed = 0) AS pending, "
+    # Credits paying this item back: credit_bank_id|kind|date|cents;...
+    "(SELECT group_concat(cl.credit_bank_id || '|' || cl.kind || '|' || cb.txn_date "
+    " || '|' || cb.amount_cents, ';') "
+    " FROM credit_links cl JOIN bank_transactions cb ON cb.id = cl.credit_bank_id "
+    " WHERE cl.expense_item_id = li.id) AS paid_back, "
+    # What this row's credit pays back: kind|date|description.
+    "(SELECT cl.kind || '|' || eb.txn_date || '|' || "
+    " CASE WHEN e.seq > 0 THEN e.description ELSE eb.merchant END "
+    " FROM credit_links cl JOIN line_items e ON e.id = cl.expense_item_id "
+    " JOIN bank_transactions eb ON eb.id = e.bank_txn_id "
+    " WHERE cl.credit_bank_id = b.id) AS pays_back"
+)
+"""Columns for a transaction-list row (``li`` line item joined to ``b`` bank row)."""
+
+
+def line_item_row(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
+    """One line item with the same columns as :func:`list_line_items` rows."""
+    return conn.execute(
+        f"SELECT {ROW_COLUMNS} FROM line_items li "
+        "JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE li.id = ?",
+        (item_id,),
+    ).fetchone()
+
+
 def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite3.Row], int]:
     """Line items matching *f*, newest first, plus the total match count."""
     conditions, params = _filter_where(f)
@@ -269,11 +302,7 @@ def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite
     base = "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE " + clause
     total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
     rows = conn.execute(
-        "SELECT li.*, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
-        "b.amount_cents AS bank_amount_cents, b.status, "
-        "EXISTS (SELECT 1 FROM plaid_transactions p WHERE p.bank_txn_id = b.id "
-        f"AND p.pending = 1 AND p.removed = 0) AS pending {base} "
-        "ORDER BY b.txn_date DESC, b.id DESC, li.seq LIMIT ? OFFSET ?",
+        f"SELECT {ROW_COLUMNS} {base} ORDER BY b.txn_date DESC, b.id DESC, li.seq LIMIT ? OFFSET ?",
         [*params, f.per_page, (max(f.page, 1) - 1) * f.per_page],
     ).fetchall()
     return rows, int(total)
