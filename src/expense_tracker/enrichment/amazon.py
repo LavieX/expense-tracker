@@ -80,7 +80,11 @@ PLACEHOLDER_ITEM_NAME = "Amazon order"
 # are not under ``/ap/`` (which :meth:`AmazonEnrichmentProvider._needs_login`
 # already covers, including ``/ap/cvf`` verification), e.g.
 # ``/errors/validateCaptcha``.
-_CHALLENGE_URL_MARKERS = ("captcha",)
+_CHALLENGE_URL_MARKERS = ("captcha", "awswaf")
+
+# URL fragments (lower-cased) of embedded frames that carry a challenge
+# widget (AWS WAF's "confirm you are human" checkbox renders in one).
+_CHALLENGE_FRAME_MARKERS = ("captcha", "awswaf", "challenge")
 
 # Page-text markers (lower-cased) of Amazon's captcha/verification pages.
 _CHALLENGE_TEXT_MARKERS = (
@@ -90,7 +94,18 @@ _CHALLENGE_TEXT_MARKERS = (
     "verify that you're not a robot",
     "verify you are human",
     "sorry, we just need to make sure you're not a robot",
+    "confirm you are human",
+    "confirm you're human",
+    "verify you're human",
+    "are you a human",
+    "i'm not a robot",
+    "human verification",
 )
+
+# How long (seconds) to wait for orders to appear when the first page of a
+# year's order history comes back empty, which usually means a challenge the
+# detectors above didn't recognize is on screen.
+EMPTY_FIRST_PAGE_WAIT = 60
 
 
 def _storage_state_path(auth_dir: Path) -> Path:
@@ -724,6 +739,7 @@ class AmazonEnrichmentProvider:
                         )
                     else:
                         break
+                self._clear_human_check(page, ORDER_HISTORY_URL.format(year=year))
 
                 # Scrape orders across all pages.
                 orders = self._scrape_all_pages(
@@ -883,10 +899,74 @@ class AmazonEnrichmentProvider:
         url = page.url.lower()
         if any(marker in url for marker in _CHALLENGE_URL_MARKERS):
             return True
+        try:
+            frames = list(getattr(page, "frames", None) or [])
+        except TypeError:
+            frames = []
+        for frame in frames:
+            frame_url = getattr(frame, "url", "")
+            if isinstance(frame_url, str) and any(
+                marker in frame_url.lower() for marker in _CHALLENGE_FRAME_MARKERS
+            ):
+                return True
         if text is None:
             text = self._page_text(page)
         lowered = text.lower()
         return any(marker in lowered for marker in _CHALLENGE_TEXT_MARKERS)
+
+    def _clear_human_check(self, page: Page, url: str) -> bool:
+        """If *page* shows a challenge, wait for the user to solve it, then reload *url*.
+
+        Returns:
+            True if a challenge was shown (and cleared), False if there was none.
+
+        Raises:
+            TimeoutError: If the challenge isn't solved within
+                ``AMAZON_LOGIN_TIMEOUT`` seconds.
+        """
+        if not self._is_human_check(page):
+            return False
+        logger.warning(
+            "Amazon is asking whether you're human. Please solve it in the browser "
+            "window -- waiting up to %s s...",
+            os.getenv("AMAZON_LOGIN_TIMEOUT", "300"),
+        )
+        self._wait_for_login(page, still_blocked=self._is_human_check)
+        logger.info("Verification cleared; continuing.")
+        page.goto(url, wait_until="domcontentloaded")
+        return True
+
+    def _recover_empty_first_page(self, page: Page, url: str) -> list[AmazonOrder]:
+        """Give a blank first order-history page a chance to fill in.
+
+        The first page of a year's history is only empty for an account with
+        no orders that year; far more often a challenge is on screen.  Solve
+        any recognized challenge, otherwise keep the window open for
+        :data:`EMPTY_FIRST_PAGE_WAIT` seconds so the user can clear one we
+        don't recognize, re-reading the page as we go.
+
+        Returns:
+            The orders parsed once they appear, or ``[]`` if none did.
+        """
+        logger.warning(
+            "Amazon's order list came back empty. If the browser window is asking "
+            "whether you're human, please solve it -- waiting up to %d s...",
+            EMPTY_FIRST_PAGE_WAIT,
+        )
+        for _ in range(max(EMPTY_FIRST_PAGE_WAIT // 2, 1)):
+            try:
+                self._clear_human_check(page, url)
+                orders = self._parse_page_orders(page)
+            except TimeoutError:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- page may be mid-navigation
+                logger.debug("Empty-page recovery: %s", exc)
+                orders = []
+            if orders:
+                logger.info("Orders appeared; continuing.")
+                return orders
+            page.wait_for_timeout(2000)
+        return []
 
     def _needs_login(self, page: Page) -> bool:  # noqa: F821
         """Check if the current page is an Amazon auth/challenge page.
@@ -995,6 +1075,7 @@ class AmazonEnrichmentProvider:
             # Wait for order cards to load.  Amazon uses several different
             # CSS class patterns depending on the layout served; try them
             # from newest to oldest.
+            recovered: list[AmazonOrder] | None = None
             try:
                 page.wait_for_selector(
                     "div.order-card, div.order, "
@@ -1018,9 +1099,19 @@ class AmazonEnrichmentProvider:
                         )
                     except Exception as dump_exc:
                         logger.error("Failed to save debug HTML: %s", dump_exc)
-                raise
+                if page_num != 1:
+                    raise
+                recovered = self._recover_empty_first_page(
+                    page, ORDER_HISTORY_URL.format(year=first_day.year)
+                )
+                if not recovered:
+                    raise
 
-            parsed_orders = self._parse_page_orders(page)
+            parsed_orders = recovered or self._parse_page_orders(page)
+            if page_num == 1 and not parsed_orders:
+                parsed_orders = self._recover_empty_first_page(
+                    page, ORDER_HISTORY_URL.format(year=first_day.year)
+                )
             page_orders = [o for o in parsed_orders if first_day <= o.order_date <= last_day]
             all_orders.extend(page_orders)
 

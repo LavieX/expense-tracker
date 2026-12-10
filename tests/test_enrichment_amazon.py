@@ -2125,3 +2125,72 @@ class TestPlaceholderReporting:
 
         assert result.exit_code == 0, result.output
         assert "Warning: 1 Amazon order(s) still have placeholder item names" in result.output
+
+
+class TestHumanCheckOnOrderHistory:
+    """Challenges on the order-history page are waited out, not scraped as empty."""
+
+    def test_detects_checkbox_challenge_text_and_frames(self) -> None:
+        """AWS WAF's "confirm you are human" text or challenge frame counts as a check."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = MagicMock()
+        page.url = "https://www.amazon.com/your-orders/orders?timeFilter=year-2026"
+        page.frames = []
+        assert provider._is_human_check(page, "Let's confirm you are human")
+        assert not provider._is_human_check(page, "Your Orders")
+
+        frame = MagicMock()
+        frame.url = "https://abc.token.awswaf.com/captcha/widget"
+        page.frames = [frame]
+        assert provider._is_human_check(page, "Your Orders")
+
+    def test_empty_first_page_waits_for_orders(self) -> None:
+        """A blank first page is re-read until orders show up (user cleared a check)."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        history = _FakeOrderHistory(
+            [[_card_text("November 20, 2026", "20.00", "111-0000000-0000001")]]
+        )
+        real_cards = history.page.query_selector_all.side_effect
+        reads = {"n": 0}
+
+        def cards(selector: str) -> list[MagicMock]:
+            reads["n"] += 1
+            return [] if reads["n"] <= 2 else real_cards(selector)
+
+        history.page.query_selector_all.side_effect = cards
+        with patch.object(provider, "_clear_human_check", return_value=False):
+            orders = provider._scrape_all_pages(history.page, date(2026, 11, 1), date(2026, 11, 30))
+
+        assert [o.order_id for o in orders] == ["111-0000000-0000001"]
+
+    def test_empty_first_page_gives_up_after_the_wait(self, monkeypatch) -> None:
+        """An account with truly no orders ends with an empty result, not a hang."""
+        from expense_tracker.enrichment import amazon
+
+        monkeypatch.setattr(amazon, "EMPTY_FIRST_PAGE_WAIT", 4)
+        provider = amazon.AmazonEnrichmentProvider()
+        history = _FakeOrderHistory([[]])
+        with patch.object(provider, "_clear_human_check", return_value=False) as clear:
+            orders = provider._scrape_all_pages(history.page, date(2026, 11, 1), date(2026, 11, 30))
+
+        assert orders == []
+        assert clear.call_count == 2
+
+    def test_clear_human_check_waits_then_reloads(self) -> None:
+        """A recognized challenge waits for the user, then re-opens the order list."""
+        from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+        provider = AmazonEnrichmentProvider()
+        page = MagicMock()
+        url = "https://www.amazon.com/your-orders/orders?timeFilter=year-2026"
+        with (
+            patch.object(provider, "_is_human_check", return_value=True),
+            patch.object(provider, "_wait_for_login") as wait,
+        ):
+            assert provider._clear_human_check(page, url)
+        wait.assert_called_once()
+        page.goto.assert_called_once_with(url, wait_until="domcontentloaded")
