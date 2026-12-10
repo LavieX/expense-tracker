@@ -1,183 +1,97 @@
 ---
 name: monthly-close
-description: Run the full monthly expense close for this project (verify the user's manually downloaded bank CSVs, enrich Amazon/Target/Venmo, process, review, learn, push, report). The kickoff phrase is "new files are ready" — the user has just dropped fresh bank exports into input/. Also use when the user asks to "do September", "close out last month", "process <month>", or similar for the expense-tracker project.
+description: Enrich and close expenses in the Budget app (http://budget.lab). Use when the user says "enrich", "enrich to date", "pull in Amazon/Target/Venmo", "close out <month>", "do the month report", or (legacy) "new files are ready". Bank transactions arrive automatically via Plaid; this skill runs the Amazon/Target/Venmo enrichment that needs a real browser, then reviews the month in the app.
 ---
 
-# Monthly Expense Close
+# Enrich anytime, close when you like
 
-**Kickoff:** the user downloads bank CSVs by hand (the banks' bot detection
-defeats scripted downloads) and saves them into `input/<account>/`, then
-says **"new files are ready"**. That message starts this whole workflow.
+Since 2026-12-10 bank transactions reach the Budget app on their own (Plaid,
+every 4 hours; CSV upload in the app is the fallback). Nothing needs
+downloading. What still needs this workstation is **enrichment**: splitting
+Amazon/Target/Venmo charges into items, which drives a real Chrome with the
+user's saved logins and sometimes needs them for 2FA or a human check.
 
 Follow AGENTS.md's hard rules throughout: never read/print/commit real data
 files yourself (`config.toml`, `input/`, `output/`, `enrichment-cache/`,
-`.auth/`) — only the project's own CLI commands touch their contents. Run
+`.auth/`); only the project's own CLI commands touch their contents. Run
 tests (`pytest`) and lint on any code you change.
 
-This skill assumes the environment is already set up as of 2026-10: real
-Chrome installed (enrichment defaults to it automatically — see "Browser
-automation notes" below), both Amazon accounts and both Venmo accounts
-previously authenticated at least once, and `rules.toml` carrying a large
-base of merchant/product rules validated against `categories.toml`. A
-brand-new environment will hit more friction than described here; fall
-back to first-principles debugging and update this skill with what you
-learn.
+The CLI talks to the app with the API token from `BUDGET_API_TOKEN` or
+`~/.config/expense-tracker/api-token` (0600; copied from `/opt/budget/.env`).
+**Tests must never see that token** (`tests/conftest.py` strips it); a CLI
+test that reached the app once launched real browsers.
 
-Execute these steps in order, stopping at each **GATE** for the user:
+## A. Enrich to date (any day, as often as the user likes)
 
-## 0. Pick the month
-
-Use the month the user named (`args`, e.g. `2026-10`, or "new files are
-ready for October"). Otherwise assume the **previous calendar month** —
-the usual case, since exports are pulled after a month closes — and state
-that assumption in the step 2 confirmation so the user can correct it.
-
-## 1. Confirm the files landed
-
-**Do not run `expense download`.** It exists but is not used: the banks'
-bot detection blocks it. Downloads are the user's job.
-
-Check file *names and timestamps only* (never open or print contents):
+Confirm first (it opens real browsers against real accounts), then run in
+the background with output to a log and **no timeout** (see notes below):
 
 ```
-ls -lt input/*/
+.venv/bin/expense enrich --verbose > <scratchpad>/enrich.log 2>&1         # all three sources
+.venv/bin/expense enrich --source amazon --verbose > <scratchpad>/enrich.log 2>&1   # one source
 ```
 
-Each account directory (Chase, Capital One, Elevations — see
-`config.toml.example` for the layout) should have a recently modified CSV.
-If one looks stale or missing, tell the user which account before going
-further; a missing export silently drops that account's spending from the
-month. The step 3 summary's per-institution counts are the second check.
+What it does: asks the app for posted transactions from the last 60 days
+(`--since YYYY-MM-DD` to reach further back), scrapes only the months that
+still have un-itemized rows for that retailer, sends the item lines to the
+app, which categorizes them by rules and hands the rest to the AI. Rows
+someone edited in the app are never touched; re-running is harmless.
 
-## 2. Enrich (Amazon, Target, Venmo)
+Then report from the summary: per source, orders found/matched, then the
+final line ("Sent to app: N transactions split into M items ..."). A drop to
+0 found for an account that's usually active means something broke (see the
+retrospective below), not that spending stopped.
 
-Real browser automation against real retailer/P2P accounts — confirm
-first, in one question that also restates the month. Skip any source the
-user doesn't want. Default (no `--amazon-account` / `--venmo-account`
-flag) covers **both** configured accounts per source in one call:
+Refunds are linked to the item they refund automatically (Amazon/Target,
+same amount within 50c, up to 120 days back); the app shows the item as
+"Returned".
+
+## B. Review in the app (GATE)
+
+Point the user at http://budget.lab:
+
+- **Dashboard** — budget progress; ▸ expands a category into subcategories.
+- **Transactions → Categorize N uncategorized with AI** if any remain.
+- **Reports → Month report** (`/reports/month?month=YYYY-MM`) — replaces
+  the PDF: summary, budget vs actual, movers, largest purchases, returns
+  and reimbursements, and a data-quality panel (uncategorized, missing
+  subcategories, pending, not-yet-itemized Amazon/Target/Venmo charges).
+  "Print / save as PDF" prints it.
+
+Help with anything the data-quality panel flags: suggest `[user_rules]`
+patterns in `rules.toml` for recurring misses (names must come from
+`categories.toml`; never hand-edit `[learned_rules]`), or recategorize in
+the app (the "all from merchant" box creates an app rule).
+
+Reimbursements: a purchase someone will pay back can be marked
+**reimbursable** in its edit form (stops counting toward budgets); when the
+money arrives, link the credit there ("Paid back by").
+
+## C. Close a month
+
+There is no separate close step any more. A month is "closed" when the
+user has looked at its month report and is happy with it. Late Chase rows
+(statement cycle ends ~29th) arrive by Plaid on their own.
+
+## Legacy: local CSV month (only if Plaid is down)
+
+The old pipeline still works for a month of CSVs in `input/<account>/`
+(**don't run `expense download`**; check file names/timestamps only):
 
 ```
-.venv/bin/expense enrich --month $MONTH --source amazon --verbose
-.venv/bin/expense enrich --month $MONTH --source target --verbose
-.venv/bin/expense enrich --month $MONTH --source venmo --verbose
-```
-
-See "Browser automation notes" below for what to expect and how to handle
-login/verification prompts. After this step, sanity-check the counts in each
-summary (orders/transactions found and matched) look plausible for a normal
-month — a sudden drop to 0 for an account that's usually active is a signal
-something broke, not that spending stopped (see the session retrospective at
-the bottom of this file for why that's historically been the case here).
-
-## 3. Process
-
-```
+.venv/bin/expense enrich --month $MONTH --source amazon|target|venmo --verbose
 .venv/bin/expense process --month $MONTH --verbose
+.venv/bin/expense db sync --month $MONTH     # attaches splits to the app's rows
 ```
 
-Check the per-institution transaction counts: an account with 0 (or far
-fewer than usual) usually means its CSV didn't cover the month.
-
-## 4. GATE — review
-
-Show the user the full processing summary: categorization rate, top
-uncategorized merchants, missing-subcategory warning, spending by category,
-and any other warnings. Flag anything that looks unusual, e.g.:
-
-- A category total far larger than its neighbors (historically this has
-  meant an un-excluded internal transfer landed in Miscellaneous — check
-  `rules.toml`'s `[exclude]` section, add a precise pattern, re-process).
-- A nonzero missing-subcategory count — ask the user for the merchant/item
-  patterns if you can't tell from context, add `[user_rules]` entries in
-  `rules.toml` (exact merchant/description string, matching existing style
-  — see nearby entries for the convention), re-process to confirm it clears.
-- **"Rule outside categories.toml taxonomy"** warnings — a rule names a
-  category/subcategory that doesn't exist. Fix the rule (or, if it's a real
-  new bucket, add it to `categories.toml` *and* the `_DEFAULT_CATEGORIES_TOML`
-  copy in `config.py` — `tests/test_taxonomy.py` enforces both). To fix a
-  stale **learned** rule, add a `[user_rules]` entry with the identical
-  pattern (see the "Overrides for stale [learned_rules]" block) — never
-  hand-edit `[learned_rules]`.
-- "AI categorization: ... not in categories.toml" — the LLM invented a
-  name; those rows are left Uncategorized / subcategory-blank for review.
-- **LLM categorization is not deterministic across re-runs.** Any re-process
-  (e.g. after adding a rule) can move large *unruled* merchants between
-  categories (2026-11: a $2.2k Tuff Shed charge flipped Housing → Home &
-  Garden; $750 flipped Health & Fitness → Travel). After every re-process,
-  compare category totals to the previous run; for any big swing, ask the
-  user and pin the merchant with a `[user_rules]` entry before pushing.
-- Elevations rejected mobile deposits show up as a `MOBILE DEP REJ` debit
-  whose matching `Deposit by Check` credit is already excluded — both are
-  excluded now (`[exclude]`); watch for similar reversal pairs.
-
-Ask whether they want anything corrected before learning/pushing.
-
-## 5. Learn (optional)
-
-Only after the user produces a corrected CSV (e.g. edited in Sheets and
-exported, or a local corrected copy):
-
-```
-.venv/bin/expense learn --original output/$MONTH.csv --corrected output/$MONTH-corrected.csv --verbose
-```
-
-Corrections that use a name outside `categories.toml` are rejected and
-listed ("Rejected (not in categories.toml)") — fix the spelling in the
-corrected CSV and re-run. If corrections were learned, re-run step 3 so
-the output reflects the new rules. For one-off fixes directly in the sheet,
-`expense update` patches single rows (validated against the taxonomy too).
-
-## 6. GATE — sync to the Budget app
-
-As of 2026-12-09 the **Budget web app** (<http://budget.lab>, VM 140; see
-`deploy/README.md`) is the source of truth; the Google Sheet is kept for
-posterity and no longer pushed. Confirm with the user, then push the
-processed month (categories + Amazon/Target/Venmo splits) into the app:
-
-```
-export BUDGET_API_TOKEN=...   # ask the user, or: ssh budget@budget.lab 'grep API /opt/budget/.env'
-.venv/bin/expense db sync --month $MONTH
-```
-
-It attaches line items to bank rows the app already has (from weekly web
-uploads) by position-independent identity, creates any it doesn't, and
-never overwrites rows someone edited in the app (reported as "left alone").
-If rules.toml changed during the close, run `deploy/deploy.sh` so the app's
-upload categorization uses the new rules too.
-
-Only push to the Sheet (`expense push --month $MONTH`) if the user asks.
-
-## 7. Report (optional) and recap
-
-Offer to build the month's PDF report (system Python, which has
-matplotlib + fpdf; the script lives in the gitignored `reports/` dir):
-
-```
-python3 reports/monthly_report.py $MONTH
-```
-
-## 8. Re-close the previous month (Chase boundary days)
-
-(With the app, boundary days are handled automatically: uploads are filed by
-transaction date and deduplicated by identity. Re-processing the prior month
-locally and re-running `expense db sync --month <prev>` is still how its
-splits/categories reach the app.)
-
-
-Chase exports follow the **statement cycle** (~29th to ~29th), not the
-calendar month, so the last day or two of every month only arrive in the
-*next* month's export (found 2026-11: Sep 30's Chase rows were missing from
-September's output). After closing $MONTH, re-run `expense process` for the
-previous month (enrichment cache is reused; no browser needed), show the
-before/after per-category deltas, and offer `expense push --month <prev>`.
-This month's own tail days get picked up the same way next month.
-
-Then recap: transactions processed per account, categorization rate, rules
-learned/rejected (if any), rows pushed, report path, prior-month delta.
+`expense db sync` recognizes rows Plaid already created (same account,
+amount, ±3 days) and attaches the splits to them instead of duplicating.
+`expense push` (Google Sheet) is retired; the Sheet is kept for posterity
+only. Confirm with the user before any push.
 
 ---
 
-## Browser automation notes (read before step 2)
+## Browser automation notes (read before enriching)
 
 These are hard-won lessons from debugging this project's scrapers — read
 before assuming something is broken vs. expected:

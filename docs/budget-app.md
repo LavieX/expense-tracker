@@ -217,3 +217,31 @@ month matches the Sheet to the cent.
 Resolved open questions: overspend carries for all categories (rollover only
 governs underspend); rules made in the app live in the DB (`app_rules`);
 Slack ingestion is deferred — web upload is the MVP path.
+
+## As built: bank feeds, enrichment, returns, month report (2026-12-10)
+
+- **Plaid bank feeds** (`plaid.py`, `/connections`): Chase, Capital One and
+  Elevations connected on the Trial plan; `/transactions/sync` every 4 h
+  (`PLAID_SYNC_HOURS`). New connections start in preview; matching rows
+  link to CSV history, new ones are created, card payments/transfers are
+  excluded. CSV uploads and `expense db sync` adopt Plaid-created rows
+  (same account and amount, ±3 days) instead of duplicating them.
+- **Enrich to date** (`enrich_app.py`, `expense enrich` without `--month`):
+  `GET /api/enrich/candidates` → scrape only months with un-itemized
+  Amazon/Target/Venmo rows (cache ids `app-<identity>-<occurrence>`) →
+  `POST /api/enrich`. Rules categorize items; generic matches and misses go
+  to the AI. Rows edited in the app are never touched.
+- **Returns and reimbursements** (`credits.py`, migration 4):
+  `credit_links` pairs a credit bank row with the purchased line item it
+  pays back; the credit takes the item's category so the two net out.
+  Amazon/Target refunds are matched automatically after every sync,
+  upload, enrichment and month sync (same retailer, ≤120 days, exact
+  amount or the only item within 50c/1% — Colorado's ~30c delivery fee
+  isn't refunded). `line_items.reimbursable` keeps a purchase (and any
+  credit linked to it) out of budgets; linking an excluded deposit makes
+  it active, unlinking restores it.
+- **Month report** (`web/month_report.py`, `/reports/month`): replaces the
+  PDF. Same rows as budgets (`ACTIVE_ITEMS`), so totals always agree.
+- **AI categorization** runs in the container with
+  `CLAUDE_CODE_OAUTH_TOKEN`; the Transactions page shows the pending count,
+  a running indicator and the last run.

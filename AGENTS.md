@@ -10,10 +10,13 @@ Pipeline: parse → filter month → exclude → dedupe → detect transfers →
 (item-level splits from Amazon/Target/Venmo scrapes) → categorize (rules +
 Claude LLM) → export CSV → optionally push to Google Sheets.
 
-**Monthly workflow:** the user downloads bank CSVs by hand into `input/`
-(bank bot detection defeats scripted download) and says **"new files are
-ready"** — that kicks off the `monthly-close` skill
-(`.claude/skills/monthly-close/SKILL.md`; pi: `/monthly-close`).
+**Workflow (since 2026-12-10):** bank transactions reach the Budget app
+(http://budget.lab) automatically via Plaid. When the user says **"enrich"**
+(any day), run `expense enrich` (no `--month`): it splits the app's
+Amazon/Target/Venmo charges into items using real browsers. Month review is
+the app's month report. See the `monthly-close` skill
+(`.claude/skills/monthly-close/SKILL.md`; pi: `/monthly-close`). The old
+CSV pipeline (`input/` → `expense process`) remains as a fallback.
 
 - Python 3.12, src layout (`src/expense_tracker/`), Click CLI, ~9.3k LOC
 - Full design doc: `docs/architecture.md` (read it before non-trivial changes)
