@@ -30,7 +30,7 @@ from pathlib import Path
 
 from expense_tracker import db
 from expense_tracker.categorizer import _is_generic_category, match_rules
-from expense_tracker.enrichment.cache import spread_adjustments
+from expense_tracker.enrichment.cache import ADJUSTMENT_DESCRIPTIONS, spread_adjustments
 from expense_tracker.models import MerchantRule
 
 UNCATEGORIZED = "Uncategorized"
@@ -135,6 +135,23 @@ def provider_transactions(cands: list[dict], month: str) -> list[dict]:
     ]
 
 
+def _missing_prices(items: list[dict]) -> bool:
+    """Whether a cached order has unpriced items next to a tax/adjustment line.
+
+    That's what a failed order-detail scrape leaves: item names at $0 and the
+    whole total on the adjustment line.  Splitting it would put the entire
+    charge on one line, so it's skipped until re-scraped.
+    """
+    adjusted = any(
+        str(i.get("description", "")).strip().lower() in ADJUSTMENT_DESCRIPTIONS for i in items
+    )
+    return adjusted and any(
+        Decimal(str(i.get("amount", "0") or "0")) == 0
+        for i in items
+        if str(i.get("description", "")).strip().lower() not in ADJUSTMENT_DESCRIPTIONS
+    )
+
+
 def collect_groups(cands: list[dict], cache_dir: Path) -> tuple[list[dict], list[str]]:
     """Read the enrichment cache for candidates that still need items.
 
@@ -158,6 +175,12 @@ def collect_groups(cands: list[dict], cache_dir: Path) -> tuple[list[dict], list
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if _missing_prices(list(data.get("items", []))):
+                warnings.append(
+                    f"{c['txn_date']} {c['merchant']}: item prices are missing "
+                    "(the order page didn't load); skipped until it's scraped again"
+                )
+                continue
             items = [
                 {
                     "description": str(i.get("description", "")),

@@ -249,3 +249,14 @@ def test_undo_split_from_the_edit_panel(setup) -> None:
     resp = client.post(f"/transactions/{item}/unsplit")
     assert resp.status_code == 204 and resp.headers["HX-Refresh"] == "true"
     assert len(_items(conn, bank_id)) == 1
+
+
+def test_unpriced_cache_is_not_applied(setup) -> None:
+    """A failed detail-page scrape ($0 items + tax line) isn't split until re-scraped."""
+    _, conn, cache_dir = setup
+    cands = enrich_app.candidates(conn, date(2026, 12, 1), date(2026, 12, 31))
+    target = next(c for c in cands if c["merchant"] == "TARGET 00012345")
+    _write_cache(cache_dir, target, [("Towels", "0"), ("Sales tax and adjustments", "-20.00")])
+    groups, warnings = enrich_app.collect_groups(cands, cache_dir)
+    assert not any(g["bank_txn_id"] == target["id"] for g in groups)
+    assert any("prices are missing" in w for w in warnings)
