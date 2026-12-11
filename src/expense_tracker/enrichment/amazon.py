@@ -937,10 +937,11 @@ class AmazonEnrichmentProvider:
         return True
 
     def _recover_empty_first_page(self, page: Page, url: str) -> list[AmazonOrder]:
-        """Give a blank first order-history page a chance to fill in.
+        """Give a blank order-history page a chance to fill in.
 
         The first page of a year's history is only empty for an account with
-        no orders that year; far more often a challenge is on screen.  Solve
+        no orders that year, and a later page only exists if there are more
+        orders; far more often a challenge is on screen.  Solve
         any recognized challenge, otherwise keep the window open for
         :data:`EMPTY_FIRST_PAGE_WAIT` seconds so the user can clear one we
         don't recognize, re-reading the page as we go.
@@ -1071,6 +1072,7 @@ class AmazonEnrichmentProvider:
         while True:
             page_num += 1
             logger.info("Scraping order history page %d", page_num)
+            page_url = page.url
 
             # Wait for order cards to load.  Amazon uses several different
             # CSS class patterns depending on the layout served; try them
@@ -1108,10 +1110,14 @@ class AmazonEnrichmentProvider:
                     raise
 
             parsed_orders = recovered or self._parse_page_orders(page)
-            if page_num == 1 and not parsed_orders:
+            if not parsed_orders:
+                # Page 1 of a year's history, or any page we paginated to,
+                # should hold orders: an empty one is almost always a challenge.
                 parsed_orders = self._recover_empty_first_page(
-                    page, ORDER_HISTORY_URL.format(year=first_day.year)
+                    page,
+                    ORDER_HISTORY_URL.format(year=first_day.year) if page_num == 1 else page_url,
                 )
+            logger.info("Page %d: %d order(s)", page_num, len(parsed_orders))
             page_orders = [o for o in parsed_orders if first_day <= o.order_date <= last_day]
             all_orders.extend(page_orders)
 

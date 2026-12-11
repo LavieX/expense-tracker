@@ -2194,3 +2194,32 @@ class TestHumanCheckOnOrderHistory:
             assert provider._clear_human_check(page, url)
         wait.assert_called_once()
         page.goto.assert_called_once_with(url, wait_until="domcontentloaded")
+
+
+def test_empty_later_page_is_recovered_too() -> None:
+    """A challenge mid-pagination (page 2 blank) is waited out, not taken as the end."""
+    from expense_tracker.enrichment.amazon import AmazonEnrichmentProvider
+
+    provider = AmazonEnrichmentProvider()
+    history = _FakeOrderHistory(
+        [
+            [_card_text("December 2, 2026", "10.00", "111-0000000-0000001")],
+            [_card_text("November 20, 2026", "20.00", "111-0000000-0000002")],
+            [_card_text("October 1, 2026", "50.00", "111-0000000-0000003")],
+        ]
+    )
+    real_cards = history.page.query_selector_all.side_effect
+    blank = {"left": 1}
+
+    def cards(selector: str) -> list[MagicMock]:
+        if history.index == 1 and blank["left"]:
+            blank["left"] -= 1
+            return []
+        return real_cards(selector)
+
+    history.page.query_selector_all.side_effect = cards
+    with patch.object(provider, "_clear_human_check", return_value=False):
+        orders = provider._scrape_all_pages(history.page, date(2026, 11, 1), date(2026, 11, 30))
+
+    assert [o.order_id for o in orders] == ["111-0000000-0000002"]
+    assert history.pages_visited == 3
