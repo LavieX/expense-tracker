@@ -119,7 +119,8 @@
     </form>
     {% else %}<p class="hint">This transaction is {{ r.status }}.</p>{% endif %}
     <dl class="facts small">
-      {% if order %}<dt>Order</dt><dd>1 of {{ order.n }} items on a {{ r.bank_amount_cents|money }} {{ r.source or 'split' }} charge</dd>{% endif %}
+      {% if order %}<dt>Order</dt><dd>1 of {{ order.n }} items on a {{ r.bank_amount_cents|money }} {{ r.source or 'split' }} charge
+        {% if not count_locked %}<button class="link-btn" hx-post="/transactions/{{ r.id }}/unsplit" title="Put the charge back to one line; the next enrich splits it again">Undo split</button>{% endif %}</dd>{% endif %}
       {% if r.bank_description and r.bank_description != r.bank_merchant %}<dt>Bank text</dt><dd>{{ r.bank_description }}</dd>{% endif %}
       <dt>Categorized</dt><dd>{{ {'user': 'by ' ~ (r.updated_by or 'you'), 'llm': 'by AI', 'rule': 'by a rule', 'import': 'on import'}.get(r.categorized_by, r.categorized_by) }}{% if r.updated_at %} · {{ r.updated_at|ago }}{% endif %}</dd>
     </dl>

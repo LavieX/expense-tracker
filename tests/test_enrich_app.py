@@ -158,3 +158,94 @@ def test_tax_line_is_spread_over_items() -> None:
     assert spread_adjustments(unpriced) == unpriced
     plain = [{"description": "Thing", "amount": "-1.00"}]
     assert spread_adjustments(plain) is plain
+
+
+def _split_target(conn, items: list[tuple[str, int]]) -> int:
+    key, occ, bank_id = conn.execute(
+        "SELECT identity_key, occurrence, id FROM bank_transactions "
+        "WHERE merchant = 'TARGET 00012345'"
+    ).fetchone()
+    enrich_app.apply_enrichment(
+        conn,
+        [
+            {
+                "identity_key": key,
+                "occurrence": occ,
+                "retailer": "Target",
+                "items": [{"description": d, "amount_cents": c} for d, c in items],
+            }
+        ],
+        [],
+        [],
+        "lavie",
+    )
+    return bank_id
+
+
+def _items(conn, bank_id: int) -> list[tuple[str, int]]:
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT description, amount_cents FROM line_items WHERE bank_txn_id = ? ORDER BY seq",
+            (bank_id,),
+        )
+    ]
+
+
+def test_respread_existing_tax_lines(setup) -> None:
+    _, conn, _ = setup
+    bank_id = _split_target(
+        conn, [("Towels", -1500), ("Soap", -350), ("Sales tax and adjustments", -150)]
+    )
+    with conn:
+        assert enrich_app.respread_tax_lines(conn, "lavie") == 1
+    assert _items(conn, bank_id) == [("Towels", -1622), ("Soap", -378)]
+    with conn:
+        assert enrich_app.respread_tax_lines(conn, "lavie") == 0
+
+
+def test_respread_leaves_edited_rows_alone(setup) -> None:
+    _, conn, _ = setup
+    bank_id = _split_target(conn, [("Towels", -1850), ("Sales tax and adjustments", -150)])
+    with conn:
+        conn.execute(
+            "UPDATE line_items SET categorized_by = 'user' WHERE bank_txn_id = ? AND seq = 1",
+            (bank_id,),
+        )
+        assert enrich_app.respread_tax_lines(conn, "lavie") == 0
+    assert len(_items(conn, bank_id)) == 2
+
+
+def test_broken_split_is_undone_and_reenrichable(setup) -> None:
+    client, conn, _ = setup
+    bank_id = _split_target(conn, [("Towels", 0), ("Sales tax and adjustments", -2000)])
+    assert enrich_app.broken_splits(conn) == [bank_id]
+    with conn:
+        assert enrich_app.respread_tax_lines(conn, "lavie") == 0  # nothing priced
+        enrich_app.unsplit(conn, bank_id, "lavie")
+    assert [a for _, a in _items(conn, bank_id)] == [-2000]
+    assert enrich_app.broken_splits(conn) == []
+    cand = next(
+        c
+        for c in enrich_app.candidates(conn, date(2026, 12, 1), date(2026, 12, 31))
+        if c["id"] == bank_id
+    )
+    assert not cand["split"]
+    with pytest.raises(ValueError):
+        enrich_app.unsplit(conn, bank_id, "lavie")
+
+
+def test_undo_split_from_the_edit_panel(setup) -> None:
+    client, conn, _ = setup
+    bank_id = _split_target(conn, [("Towels", -1500), ("Soap", -500)])
+    from expense_tracker.web.auth import create_user
+
+    create_user(conn, "lavie", "Lavie", "correct horse")
+    client.post("/login", data={"username": "lavie", "password": "correct horse", "next": "/"})
+    item = conn.execute(
+        "SELECT id FROM line_items WHERE bank_txn_id = ? AND seq = 1", (bank_id,)
+    ).fetchone()[0]
+    assert "Undo split" in client.get(f"/transactions/{item}/edit").text
+    resp = client.post(f"/transactions/{item}/unsplit")
+    assert resp.status_code == 204 and resp.headers["HX-Refresh"] == "true"
+    assert len(_items(conn, bank_id)) == 1

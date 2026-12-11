@@ -317,3 +317,125 @@ def apply_enrichment(
             f"{result.split} rows split into {result.items} items; {result.skipped} skipped",
         )
     return result
+
+
+def _linked_or_edited(conn: sqlite3.Connection, bank_id: int) -> bool:
+    """Whether a bank row's items carry user edits or credit links (hands off)."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM line_items li WHERE li.bank_txn_id = ? AND ("
+            "li.categorized_by = 'user' OR li.reimbursable = 1 OR EXISTS "
+            "(SELECT 1 FROM credit_links cl WHERE cl.expense_item_id = li.id)) "
+            "UNION SELECT 1 FROM credit_links WHERE credit_bank_id = ?",
+            (bank_id, bank_id),
+        ).fetchone()
+        is not None
+    )
+
+
+def respread_tax_lines(conn: sqlite3.Connection, username: str | None) -> int:
+    """Fold existing "Sales tax and adjustments" item lines into their siblings.
+
+    Splits made before :func:`~expense_tracker.enrichment.cache.spread_adjustments`
+    existed kept the receipt's tax as its own item.  Rows with user edits or
+    credit links are left alone, as are rows whose other items have no price
+    to spread over (see :func:`broken_splits`).  The caller commits.
+
+    Returns:
+        Bank rows changed.
+    """
+    bank_ids = [
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT bank_txn_id FROM line_items WHERE seq > 0 "
+            "AND lower(trim(description)) IN ('sales tax and adjustments', 'tax/adjustments')"
+        )
+    ]
+    changed = 0
+    for bank_id in bank_ids:
+        if _linked_or_edited(conn, bank_id):
+            continue
+        rows = conn.execute(
+            "SELECT id, description, amount_cents FROM line_items "
+            "WHERE bank_txn_id = ? AND seq > 0 ORDER BY seq",
+            (bank_id,),
+        ).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "description": r["description"],
+                "amount": str(Decimal(r["amount_cents"]) / 100),
+            }
+            for r in rows
+        ]
+        spread = spread_adjustments(items)
+        if spread is items:
+            continue
+        kept = {i["id"] for i in spread}
+        for item in spread:
+            conn.execute(
+                "UPDATE line_items SET amount_cents = ?, updated_at = ? WHERE id = ?",
+                (int(Decimal(item["amount"]) * 100), db.now_iso(), item["id"]),
+            )
+        conn.executemany(
+            "DELETE FROM line_items WHERE id = ?",
+            [(r["id"],) for r in rows if r["id"] not in kept],
+        )
+        changed += 1
+    if changed:
+        db.audit(conn, username, "respread-tax", f"{changed} split rows")
+    return changed
+
+
+def broken_splits(conn: sqlite3.Connection) -> list[int]:
+    """Bank rows split into items with no prices ($0 items; the price scrape failed)."""
+    return [
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT bank_txn_id FROM line_items WHERE seq > 0 AND amount_cents = 0 "
+            "ORDER BY bank_txn_id"
+        )
+    ]
+
+
+def unsplit(conn: sqlite3.Connection, bank_id: int, username: str | None) -> int:
+    """Put a split bank row back to one whole, uncategorized line (caller commits).
+
+    The next ``expense enrich`` covering its month will split it again.
+
+    Returns:
+        The new whole line item's id.
+
+    Raises:
+        ValueError: If the row isn't split, or has user edits or credit links.
+    """
+    bank = conn.execute(
+        "SELECT id, merchant, description, amount_cents FROM bank_transactions WHERE id = ?",
+        (bank_id,),
+    ).fetchone()
+    if bank is None:
+        raise ValueError("unknown transaction")
+    if not conn.execute(
+        "SELECT 1 FROM line_items WHERE bank_txn_id = ? AND seq > 0", (bank_id,)
+    ).fetchone():
+        raise ValueError("that transaction isn't split")
+    if _linked_or_edited(conn, bank_id):
+        raise ValueError("it has edits or a linked refund; undo those first")
+    conn.execute("DELETE FROM line_items WHERE bank_txn_id = ?", (bank_id,))
+    cur = conn.execute(
+        "INSERT INTO line_items (bank_txn_id, seq, merchant, description, amount_cents, "
+        "category, subcategory, is_return, categorized_by, updated_by, updated_at) "
+        "VALUES (?, 0, ?, ?, ?, ?, '', ?, 'import', ?, ?)",
+        (
+            bank_id,
+            bank["merchant"],
+            bank["description"],
+            bank["amount_cents"],
+            UNCATEGORIZED,
+            int(bank["amount_cents"] > 0),
+            username,
+            db.now_iso(),
+        ),
+    )
+    db.audit(conn, username, "unsplit", f"bank {bank_id}")
+    return int(cur.lastrowid)

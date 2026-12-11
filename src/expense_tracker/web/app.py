@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from expense_tracker import credits, db, ingest, plaid
+from expense_tracker import credits, db, enrich_app, ingest, plaid
 from expense_tracker.budgeting import add_months, month_progress, suggest_budget
 from expense_tracker.config import load_categories, load_config, load_exclude_patterns, load_rules
 from expense_tracker.taxonomy import validate_category_choice
@@ -478,6 +478,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/transactions/{item_id}/edit", response_class=HTMLResponse)
     def edit_row(request: Request, conn: Conn, user: User, item_id: int):
         return render_editor(request, conn, item_id)
+
+    @app.post("/transactions/{item_id}/unsplit")
+    def unsplit_route(request: Request, conn: Conn, user: User, item_id: int) -> Response:
+        """Put a split charge back to one line (the next enrich re-splits it)."""
+        row = _row_context(conn, item_id)
+        try:
+            with conn:
+                enrich_app.unsplit(conn, row["bank_txn_id"], user)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        # Sibling item rows are on the page too; reload it.
+        return Response(status_code=204, headers={"HX-Refresh": "true"})
 
     @app.post("/transactions/{item_id}/counted", response_class=HTMLResponse)
     def set_counted(
@@ -1244,7 +1256,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         if not api_authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        from expense_tracker import enrich_app
 
         try:
             start = date.fromisoformat(since) if since else date.today() - timedelta(days=60)
@@ -1257,7 +1268,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def api_enrich(request: Request, conn: Conn) -> JSONResponse:
         if not api_authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        from expense_tracker import enrich_app
 
         payload = await request.json()
         user = request.headers.get("x-budget-user") or "enrich"
