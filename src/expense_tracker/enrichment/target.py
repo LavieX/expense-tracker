@@ -1459,7 +1459,19 @@ def _scroll_to_top(page, container_selector: str | None) -> None:
         page.evaluate("window.scrollTo(0, 0)")
 
 
-def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
+def _oldest_card_date(page) -> date | None:
+    """Return the date on the last (oldest) order card on the page, if any."""
+    try:
+        cards = page.query_selector_all(ORDER_CARD_SELECTOR)
+        if not cards:
+            return None
+        match = _DATE_RE.search(cards[-1].inner_text())
+    except Exception:
+        return None
+    return _parse_target_date(match.group(0)) if match else None
+
+
+def _scroll_and_load_all_orders(page, auth_dir: Path, stop_before: date | None = None) -> None:
     """Scroll down and click "Load more" buttons to reveal all order cards.
 
     Target's order history page may use one or more of these patterns to
@@ -1484,7 +1496,15 @@ def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
             history tab.
         auth_dir: Directory for debug HTML dumps (unused here, reserved
             for future diagnostics).
+        stop_before: Stop loading once the oldest visible card is dated
+            before this day (orders are newest first), instead of loading
+            the whole order history.
     """
+    if stop_before is not None:
+        oldest = _oldest_card_date(page)
+        if oldest is not None and oldest < stop_before:
+            logger.debug("Oldest card %s already before %s; no loading needed", oldest, stop_before)
+            return
     previous_count = len(page.query_selector_all(ORDER_CARD_SELECTOR))
     stable_rounds = 0
 
@@ -1566,6 +1586,15 @@ def _scroll_and_load_all_orders(page, auth_dir: Path) -> None:
             # New cards appeared -- reset the stability counter.
             stable_rounds = 0
             previous_count = current_count
+            if stop_before is not None:
+                oldest = _oldest_card_date(page)
+                if oldest is not None and oldest < stop_before:
+                    logger.debug(
+                        "Loaded back to %s (before %s); stopping scroll loop.",
+                        oldest,
+                        stop_before,
+                    )
+                    break
         else:
             stable_rounds += 1
             if stable_rounds >= SCROLL_STABLE_THRESHOLD:
@@ -1623,7 +1652,7 @@ def _scrape_current_page_orders(
         page.wait_for_selector(ORDER_CARD_SELECTOR, timeout=10000)
 
     # Scroll / click "Load more" to reveal all order cards before scraping.
-    _scroll_and_load_all_orders(page, auth_dir)
+    _scroll_and_load_all_orders(page, auth_dir, stop_before=month_start)
 
     order_cards = page.query_selector_all(ORDER_CARD_SELECTOR)
 

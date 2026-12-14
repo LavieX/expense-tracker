@@ -1255,3 +1255,61 @@ def test_detail_page_does_not_wait_for_networkidle(tmp_path: Path) -> None:
     with patch.object(target.time, "sleep"):
         target._scrape_detail_page_prices(page, order, tmp_path)
     assert page.goto.call_args.kwargs["wait_until"] == "domcontentloaded"
+
+
+class TestLoadMoreStopsAtMonth:
+    """The order list stops loading once it reaches the wanted month."""
+
+    def _page(self, batches: list[list[str]]):
+        """A fake page whose "Load more" button reveals one batch per click."""
+        from expense_tracker.enrichment import target
+
+        shown: list[str] = list(batches[0])
+        remaining = [list(b) for b in batches[1:]]
+        clicks = {"n": 0}
+
+        def card(text):
+            c = MagicMock()
+            c.inner_text.return_value = text
+            return c
+
+        def click():
+            clicks["n"] += 1
+            if remaining:
+                shown.extend(remaining.pop(0))
+
+        button = MagicMock()
+        button.is_visible.return_value = True
+        button.click.side_effect = click
+
+        page = MagicMock()
+        page.query_selector_all.side_effect = lambda sel: [card(t) for t in shown]
+        page.query_selector.side_effect = lambda sel: (
+            button if sel == target.LOAD_MORE_SELECTOR else None
+        )
+        return page, clicks
+
+    def test_stops_after_passing_month_start(self, monkeypatch):
+        from expense_tracker.enrichment import target
+
+        monkeypatch.setattr(target.time, "sleep", lambda s: None)
+        monkeypatch.setattr(target, "_find_scrollable_container", lambda p: None)
+        monkeypatch.setattr(target, "_scroll_to_bottom", lambda p, c: None)
+        monkeypatch.setattr(target, "_scroll_to_top", lambda p, c: None)
+        batches = [
+            ["Dec 10, 2026", "Dec 2, 2026"],
+            ["Nov 20, 2026", "Nov 1, 2026"],
+            ["Oct 30, 2026", "Oct 2, 2026"],
+            ["Aug 1, 2025"],
+        ]
+        page, clicks = self._page(batches)
+        target._scroll_and_load_all_orders(page, Path("."), stop_before=date(2026, 11, 1))
+        assert clicks["n"] == 2  # loaded through October, never reached 2025
+
+    def test_no_loading_when_month_already_visible(self, monkeypatch):
+        from expense_tracker.enrichment import target
+
+        monkeypatch.setattr(target.time, "sleep", lambda s: None)
+        page, clicks = self._page([["Dec 10, 2026", "Nov 3, 2026"], ["Oct 1, 2026"]])
+        target._scroll_and_load_all_orders(page, Path("."), stop_before=date(2026, 12, 1))
+        assert clicks["n"] == 0
