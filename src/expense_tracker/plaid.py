@@ -573,6 +573,7 @@ def apply(
     with conn:
         import_id = db.create_import(conn, "plaid", "bank sync", None, username)
         n_new = 0
+        recurring: set[str] | None = None
         for a in actions:
             if a.kind == "history":
                 continue
@@ -633,10 +634,13 @@ def apply(
                 category, subcategory = categorize_by_rules(
                     a.name, merchant_name or "", app_rules, rules
                 )
+                if recurring is None:
+                    recurring = db.recurring_merchants(conn)
                 conn.execute(
                     "INSERT INTO line_items (bank_txn_id, seq, merchant, description, "
-                    "amount_cents, category, subcategory, is_return, categorized_by, updated_at) "
-                    "VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "amount_cents, category, subcategory, is_return, is_recurring, "
+                    "categorized_by, updated_at) "
+                    "VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         bank_id,
                         a.name,
@@ -645,6 +649,8 @@ def apply(
                         category,
                         subcategory,
                         int(a.amount_cents > 0),
+                        # A merchant that recurred before still recurs.
+                        int(db.merchant_key(a.name) in recurring),
                         "rule" if category != UNCATEGORIZED else "import",
                         db.now_iso(),
                     ),

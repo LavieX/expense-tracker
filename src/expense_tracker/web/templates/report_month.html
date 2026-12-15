@@ -131,7 +131,7 @@
     <li class="{{ 'warn' if r.quality.no_subcategory }}">{{ r.quality.no_subcategory }} item(s) without a subcategory</li>
     <li class="{{ 'warn' if r.quality.not_itemized }}">{{ r.quality.not_itemized }} Amazon/Target/Venmo charge(s) not broken into items{% if r.quality.not_itemized %} — run <code>expense enrich</code>{% endif %}</li>
     {% if r.quality.pending %}<li class="warn">{{ r.quality.pending }} pending charge(s) that may still change</li>{% endif %}
-    <li class="muted">{{ r.quality.excluded }} row(s) excluded as transfers, card payments or income. Spending is net of refunds; transfers and reimbursable purchases aren't counted.</li>
+    <li class="muted">{% if r.quality.excluded %}<a href="/transactions?month={{ month }}&excluded=1">{{ r.quality.excluded }} row(s) excluded</a>{% else %}0 rows excluded{% endif %} as transfers, card payments or income. Spending is net of refunds; transfers and reimbursable purchases aren't counted.</li>
   </ul>
 </div>
 {% endblock %}

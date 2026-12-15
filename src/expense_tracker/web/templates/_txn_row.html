@@ -1,5 +1,19 @@
 {#- One transaction line item as its own <tbody>, so the edit panel can open
     as a second row underneath and be swapped in and out with the row. -#}
+{%- if r.id is none -%}
+{#- An excluded bank row with no line item (transfer, card payment, deposit). -#}
+<tbody id="bank-{{ r.bank_id }}" class="txn">
+<tr>
+  <td class="nowrap">{{ r.txn_date }}</td>
+  <td>{{ r.bank_merchant }}
+    <span class="chip excluded" title="Not counted as spending">{{ r.status }}</span></td>
+  <td class="small muted">{{ r.account }}</td>
+  <td class="num {{ 'good' if r.bank_amount_cents > 0 }}">{{ r.bank_amount_cents|money }}</td>
+  <td colspan="2" class="small muted">not counted ·
+    <button class="link-btn" hx-post="/bank/{{ r.bank_id }}/count" title="Add it to spending as an uncategorized item">Count as spending</button></td>
+</tr>
+</tbody>
+{%- else -%}
 {%- set target = 'hx-target="#item-' ~ r.id ~ '" hx-swap="outerHTML"' -%}
 {%- set edit = 'href="#" hx-get="/transactions/' ~ r.id ~ '/edit" ' ~ target -%}
 <tbody id="item-{{ r.id }}" class="txn{{ ' editing' if editing }}">
@@ -130,3 +144,4 @@
 </td></tr>
 {% endif %}
 </tbody>
+{%- endif %}

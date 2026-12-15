@@ -402,3 +402,37 @@ def test_connections_web_flow(tmp_project_dir: Path) -> None:
     page = client.post("/connections/item-1/remove")
     assert "Disconnected" in page.text
     assert conn.execute("SELECT COUNT(*) FROM bank_transactions").fetchone()[0] == 1
+
+
+def test_new_row_inherits_recurring_despite_spacing(env) -> None:
+    """The CSV spaced the mortgage's name differently; Plaid's row still recurs."""
+    conn, client, fake, _config, account, run_apply = env
+    with conn:
+        bank_id = conn.execute(
+            "SELECT id FROM bank_transactions WHERE merchant = 'STARBUCKS STORE 4567'"
+        ).fetchone()
+        assert bank_id, "fixture changed"
+        conn.execute(
+            "UPDATE bank_transactions SET merchant = 'STARBUCKS  STORE  4567' WHERE id = ?",
+            (bank_id[0],),
+        )
+        conn.execute("UPDATE line_items SET is_recurring = 1 WHERE bank_txn_id = ?", (bank_id[0],))
+        conn.execute("UPDATE plaid_items SET live = 1")
+    fake.syncs = [
+        _page(
+            added=[
+                _txn("p_sb", "2026-01-25", "Starbucks Store 4567", 7.77),
+                _txn("p_new", "2026-01-25", "CHIPOTLE 1234", 15.00),
+            ]
+        )
+    ]
+    item = conn.execute("SELECT item_id FROM plaid_items").fetchone()[0]
+    plaid.fetch_item(conn, client, item)
+    run_apply()
+    flags = dict(
+        conn.execute(
+            "SELECT b.merchant, li.is_recurring FROM line_items li "
+            "JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE b.txn_date = '2026-01-25'"
+        ).fetchall()
+    )
+    assert flags == {"Starbucks Store 4567": 1, "CHIPOTLE 1234": 0}

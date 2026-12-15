@@ -28,7 +28,7 @@
     {% if total_budget %}<div class="small {{ 'bad' if budgeted_spent > total_budget else 'good' }}">{{ (total_budget - budgeted_spent)|money0 }} left in budgeted categories</div>{% endif %}</div>
   {% if forecast is not none %}
   <div class="panel kpi"><div class="label">Forecast for month</div><div class="value">{{ forecast|money0 }}</div>
-    <div class="muted small">pace + {{ recurring_total|money0 }} recurring not yet posted</div></div>
+    <div class="muted small">pace + {{ recurring_total|money0 }} recurring not yet posted · <a href="#forecast">where?</a></div></div>
   {% endif %}
   {% if income %}<div class="panel kpi"><div class="label">Income recorded</div><div class="value">{{ income|money0 }}</div></div>{% endif %}
   {% if uncategorized %}<div class="panel kpi"><div class="label">Needs a category</div><div class="value warn">{{ uncategorized }}</div>
@@ -79,6 +79,29 @@
 </div>
 
 <div>
+  {% if forecast_rows %}
+  <div class="panel" id="forecast">
+    <h2 style="margin-top:0">Forecast by category</h2>
+    <p class="small muted">Spent so far, plus recurring charges not yet posted, plus the rest of the month at the pace of everything else so far ({{ (progress*100)|round|int }}% of the month gone).</p>
+    <table>
+      <thead><tr><th>Category</th><th class="num">So far</th><th class="num">Recurring due</th><th class="num">At this pace</th><th class="num">Forecast</th></tr></thead>
+      <tbody>
+      {% for r in forecast_rows %}<tr>
+        <td><a href="/transactions?month={{ month }}&category={{ r.category|urlencode }}">{{ r.category }}</a></td>
+        <td class="num">{{ r.so_far|money0 }}</td>
+        <td class="num">{{ r.recurring_due|money0 if r.recurring_due else '' }}</td>
+        <td class="num">{{ r.pace|money0 if r.pace else '' }}</td>
+        <td class="num"><strong>{{ r.total|money0 }}</strong></td>
+      </tr>{% endfor %}
+      </tbody>
+      <tfoot><tr><th>Total</th>
+        <th class="num">{{ forecast_rows|sum(attribute='so_far')|money0 }}</th>
+        <th class="num">{{ forecast_rows|sum(attribute='recurring_due')|money0 }}</th>
+        <th class="num">{{ forecast_rows|sum(attribute='pace')|money0 }}</th>
+        <th class="num">{{ forecast|money0 }}</th></tr></tfoot>
+    </table>
+  </div>
+  {% endif %}
   {% if recurring %}
   <div class="panel">
     <h2 style="margin-top:0">Recurring, not yet this month</h2>

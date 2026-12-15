@@ -458,6 +458,26 @@ def audit(conn: sqlite3.Connection, username: str | None, action: str, detail: s
     )
 
 
+def merchant_key(merchant: str) -> str:
+    """*merchant* compared loosely: case and runs of whitespace ignored.
+
+    Bank CSVs and Plaid spell the same merchant with different spacing
+    (``"MORTG PYMT  ID:"`` vs ``"MORTG PYMT ID:"``).
+    """
+    return " ".join(merchant.split()).casefold()
+
+
+def recurring_merchants(conn: sqlite3.Connection) -> set[str]:
+    """:func:`merchant_key` of every merchant with a line item marked recurring."""
+    return {
+        merchant_key(m)
+        for (m,) in conn.execute(
+            "SELECT DISTINCT b.merchant FROM line_items li "
+            "JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE li.is_recurring = 1"
+        )
+    }
+
+
 def now_iso() -> str:
     """Return the current UTC time as an ISO-8601 string (seconds precision)."""
     return _now()

@@ -339,14 +339,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         recurring = queries.expected_recurring(conn, month) if month == current else []
         recurring_total = sum(r.expected_cents for r in recurring)
         forecast = None
+        forecast_rows: list[dict] = []
         if month == current and progress > 0:
-            recurring_spent = conn.execute(
-                f"SELECT COALESCE(-SUM(li.amount_cents), 0) {queries.ACTIVE_ITEMS} "
-                "AND li.is_recurring = 1 AND substr(b.txn_date, 1, 7) = ?",
-                (month,),
-            ).fetchone()[0]
-            discretionary = total_spent - recurring_spent
-            forecast = int(recurring_spent + recurring_total + discretionary / max(progress, 0.05))
+            forecast_rows = queries.forecast_breakdown(
+                conn, month, progress, recurring, NON_SPEND_CATEGORIES
+            )
+            forecast = sum(r["total"] for r in forecast_rows)
 
         uncategorized = conn.execute(
             f"SELECT COUNT(*) {queries.ACTIVE_ITEMS} AND li.category = ? "
@@ -367,6 +365,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recurring=recurring[:12],
             recurring_total=recurring_total,
             forecast=forecast,
+            forecast_rows=forecast_rows,
             freshness=queries.account_freshness(conn),
             uncategorized=uncategorized,
             subs=queries.month_subcategories(conn, month),
@@ -390,6 +389,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q: str | None = None,
         uncategorized: bool = False,
         all: bool = False,
+        excluded: bool = False,
         import_id: int | None = None,
         page: int = 1,
     ):
@@ -401,14 +401,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             account=account or None,
             search=(q or "").strip() or None,
             uncategorized=uncategorized,
-            include_inactive=all,
+            include_inactive=all and not excluded,
+            only_excluded=excluded,
             import_id=import_id,
             page=max(page, 1),
         )
         rows, total = queries.list_line_items(conn, f)
         accounts = [r[0] for r in conn.execute("SELECT DISTINCT account FROM bank_transactions")]
         filtered = any(
-            (f.month, f.category, f.subcategory, f.account, f.search, f.import_id, f.uncategorized)
+            (
+                f.month,
+                f.category,
+                f.subcategory,
+                f.account,
+                f.search,
+                f.import_id,
+                f.uncategorized,
+                f.only_excluded,
+            )
         )
         return render(
             request,
@@ -489,6 +499,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         # Sibling item rows are on the page too; reload it.
+        return Response(status_code=204, headers={"HX-Refresh": "true"})
+
+    @app.post("/bank/{bank_id}/count")
+    def count_bank_row(conn: Conn, user: User, bank_id: int) -> Response:
+        """Count an excluded bank row that has no line item (e.g. a deposit) as spending."""
+        b = conn.execute(
+            "SELECT merchant, description, amount_cents, status FROM bank_transactions "
+            "WHERE id = ?",
+            (bank_id,),
+        ).fetchone()
+        if b is None:
+            raise HTTPException(404)
+        if (
+            b["status"] != "excluded"
+            or conn.execute("SELECT 1 FROM line_items WHERE bank_txn_id = ?", (bank_id,)).fetchone()
+        ):
+            raise HTTPException(400, "only an excluded row with no line items can be added")
+        category, subcategory = ingest.categorize_by_rules(
+            b["merchant"], b["description"], ingest.load_app_rules(conn), load_rules(settings.root)
+        )
+        with conn:
+            conn.execute(
+                "INSERT INTO line_items (bank_txn_id, seq, merchant, description, amount_cents, "
+                "category, subcategory, is_return, categorized_by, updated_by, updated_at) "
+                "VALUES (?, 0, ?, '', ?, ?, ?, 0, ?, ?, ?)",
+                (
+                    bank_id,
+                    b["merchant"],
+                    b["amount_cents"],
+                    category,
+                    subcategory,
+                    "rule" if category != ingest.UNCATEGORIZED else "import",
+                    user,
+                    db.now_iso(),
+                ),
+            )
+            conn.execute("UPDATE bank_transactions SET status = 'active' WHERE id = ?", (bank_id,))
+            db.audit(conn, user, "set-status", f"bank {bank_id} -> active")
         return Response(status_code=204, headers={"HX-Refresh": "true"})
 
     @app.post("/transactions/{item_id}/counted", response_class=HTMLResponse)

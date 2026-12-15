@@ -11,6 +11,7 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 
+from expense_tracker import db
 from expense_tracker.budgeting import CategoryMonth, add_months, compute_category_months
 
 # Line items that count toward spending/income aggregates. Miscellaneous:Transfers
@@ -176,22 +177,67 @@ def expected_recurring(conn: sqlite3.Connection, month: str) -> list[ExpectedRec
         f"GROUP BY b.merchant, li.category, m",
         (lookback, add_months(month, -1)),
     ).fetchall()
+    # Compare merchants loosely: the bank CSV and Plaid space names differently.
     seen_now = {
-        row[0]
+        db.merchant_key(row[0])
         for row in conn.execute(
             f"SELECT DISTINCT b.merchant {ACTIVE_ITEMS} AND substr(b.txn_date, 1, 7) = ?",
             (month,),
         )
     }
-    totals: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for merchant, category, _m, spent in prior:
-        totals[(merchant, category)].append(int(spent))
+    totals: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    names: dict[tuple[str, str], str] = {}
+    for merchant, category, m, spent in prior:
+        key = (db.merchant_key(merchant), category)
+        totals[key][m] += int(spent)
+        names[key] = merchant
     expected = [
-        ExpectedRecurring(merchant, category, sum(v) // len(v))
-        for (merchant, category), v in totals.items()
-        if merchant not in seen_now and sum(v) > 0
+        ExpectedRecurring(names[key], key[1], sum(v.values()) // len(v))
+        for key, v in totals.items()
+        if key[0] not in seen_now and sum(v.values()) > 0
     ]
     return sorted(expected, key=lambda e: -e.expected_cents)
+
+
+def forecast_breakdown(
+    conn: sqlite3.Connection,
+    month: str,
+    progress: float,
+    expected: list[ExpectedRecurring],
+    non_spend: frozenset[str] | set[str],
+) -> list[dict]:
+    """Where the month's spending forecast comes from, per category.
+
+    For each category: ``so_far`` (spent this month), ``recurring_due``
+    (recurring charges expected but not yet posted, from *expected*) and
+    ``pace`` (the rest of the month's non-recurring spending if it continues
+    at the rate so far: ``non-recurring so far / progress - so far``).
+    ``total`` is the forecast. Sorted largest first; the sum of ``total``
+    is the dashboard's forecast.
+    """
+    rows: dict[str, dict] = defaultdict(
+        lambda: {"so_far": 0, "recurring_so_far": 0, "recurring_due": 0, "pace": 0}
+    )
+    for category, recurring, spent in conn.execute(
+        f"SELECT li.category, li.is_recurring, -SUM(li.amount_cents) {ACTIVE_ITEMS} "
+        "AND substr(b.txn_date, 1, 7) = ? GROUP BY li.category, li.is_recurring",
+        (month,),
+    ):
+        if category in non_spend:
+            continue
+        rows[category]["so_far"] += int(spent)
+        if recurring:
+            rows[category]["recurring_so_far"] += int(spent)
+    for e in expected:
+        if e.category not in non_spend:
+            rows[e.category]["recurring_due"] += e.expected_cents
+    out = []
+    for category, r in rows.items():
+        other = r["so_far"] - r["recurring_so_far"]
+        r["pace"] = max(int(other / max(progress, 0.05)) - other, 0) if other > 0 else 0
+        r["total"] = r["so_far"] + r["recurring_due"] + r["pace"]
+        out.append({"category": category, **r})
+    return sorted(out, key=lambda r: -r["total"])
 
 
 def account_freshness(conn: sqlite3.Connection) -> list[tuple[str, str, str | None]]:
@@ -217,6 +263,7 @@ class TxnFilter:
     search: str | None = None
     uncategorized: bool = False
     include_inactive: bool = False
+    only_excluded: bool = False
     import_id: int | None = None
     page: int = 1
     per_page: int = 100
@@ -265,7 +312,7 @@ def spent_for_filter(conn: sqlite3.Connection, f: TxnFilter) -> int:
 
 
 ROW_COLUMNS = (
-    "li.*, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
+    "li.*, b.id AS bank_id, b.txn_date, b.account, b.institution, b.merchant AS bank_merchant, "
     "b.amount_cents AS bank_amount_cents, b.description AS bank_description, b.status, "
     "EXISTS (SELECT 1 FROM plaid_transactions p WHERE p.bank_txn_id = b.id "
     "AND p.pending = 1 AND p.removed = 0) AS pending, "
@@ -296,10 +343,17 @@ def line_item_row(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
 def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite3.Row], int]:
     """Line items matching *f*, newest first, plus the total match count."""
     conditions, params = _filter_where(f)
-    where = ["1=1"] if f.include_inactive else ["b.status = 'active'"]
+    if f.only_excluded or f.include_inactive:
+        # Excluded bank rows (transfers, card payments, deposits) usually have
+        # no line item; list them anyway, as bare bank rows (``li.id`` NULL).
+        where = ["b.status = 'excluded'"] if f.only_excluded else ["1=1"]
+        where.append("(li.id IS NOT NULL OR b.status = 'excluded')")
+        join = "FROM bank_transactions b LEFT JOIN line_items li ON li.bank_txn_id = b.id"
+    else:
+        where = ["b.status = 'active'"]
+        join = "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id"
     where.extend(conditions)
-    clause = " AND ".join(where)
-    base = "FROM line_items li JOIN bank_transactions b ON b.id = li.bank_txn_id WHERE " + clause
+    base = f"{join} WHERE " + " AND ".join(where)
     total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
     rows = conn.execute(
         f"SELECT {ROW_COLUMNS} {base} ORDER BY b.txn_date DESC, b.id DESC, li.seq LIMIT ? OFFSET ?",

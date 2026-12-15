@@ -459,3 +459,86 @@ def test_month_report(client: TestClient, settings: Settings) -> None:
     # Default month is last month; the empty previous month still renders.
     assert client.get("/reports/month").status_code == 200
     assert client.get("/reports/month?month=2025-11").status_code == 200
+
+
+def _bank_row(conn, day: str, merchant: str, cents: int, status: str = "active") -> int:
+    """Insert a bank row directly (no line item); returns its id."""
+    cur = conn.execute(
+        "INSERT INTO bank_transactions (institution, account, txn_date, merchant, description, "
+        "amount_cents, identity_key, occurrence, status) VALUES ('chase', 'Chase Credit Card', "
+        "?, ?, '', ?, ?, 0, ?)",
+        (day, merchant, cents, f"k-{day}-{merchant}-{cents}", status),
+    )
+    return cur.lastrowid
+
+
+def _item(conn, bank_id: int, merchant: str, cents: int, category: str, recurring: int = 0):
+    conn.execute(
+        "INSERT INTO line_items (bank_txn_id, seq, merchant, description, amount_cents, "
+        "category, subcategory, is_recurring) VALUES (?, 0, ?, '', ?, ?, '', ?)",
+        (bank_id, merchant, cents, category, recurring),
+    )
+
+
+def test_excluded_only_lists_rows_without_items(client: TestClient, settings: Settings) -> None:
+    client.post("/imports/commit", data={"token": _upload(client)})
+    conn = db.connect(settings.db_path)
+    with conn:
+        deposit = _bank_row(conn, "2026-01-12", "MOBILE CHECK DEPOSIT", 375000, "excluded")
+    page = client.get("/transactions?month=2026-01&excluded=1").text
+    assert f'id="bank-{deposit}"' in page and "MOBILE CHECK DEPOSIT" in page
+    assert "STARBUCKS" not in page  # counted rows are left out
+    assert f'id="bank-{deposit}"' in client.get("/transactions?month=2026-01&all=1").text
+    assert f'id="bank-{deposit}"' not in client.get("/transactions?month=2026-01").text
+    report = client.get("/reports/month?month=2026-01").text
+    assert "/transactions?month=2026-01&excluded=1" in report
+
+    resp = client.post(f"/bank/{deposit}/count")
+    assert resp.status_code == 204 and resp.headers["HX-Refresh"] == "true"
+    row = conn.execute(
+        "SELECT b.status, li.category, li.amount_cents FROM bank_transactions b "
+        "JOIN line_items li ON li.bank_txn_id = b.id WHERE b.id = ?",
+        (deposit,),
+    ).fetchone()
+    assert tuple(row) == ("active", "Uncategorized", 375000)
+    assert client.post(f"/bank/{deposit}/count").status_code == 400
+
+
+def test_recurring_matches_merchant_despite_spacing(settings: Settings) -> None:
+    from expense_tracker.web import queries
+
+    conn = db.connect(settings.db_path)
+    with conn:
+        for day in ("2025-11-03", "2025-12-01"):
+            b = _bank_row(conn, day, "DOVENMUEHLE MTG TYPE: MORTG PYMT  ID: 1", -230370)
+            _item(conn, b, "DOVENMUEHLE", -230370, "Housing", recurring=1)
+        b = _bank_row(conn, "2026-01-02", "DOVENMUEHLE MTG TYPE: MORTG PYMT ID: 1", -230370)
+        _item(conn, b, "DOVENMUEHLE", -230370, "Housing")
+        b = _bank_row(conn, "2025-12-05", "NETFLIX", -1549)
+        _item(conn, b, "NETFLIX", -1549, "Entertainment", recurring=1)
+    expected = queries.expected_recurring(conn, "2026-01")
+    assert [(e.merchant, e.expected_cents) for e in expected] == [("NETFLIX", 1549)]
+
+
+def test_forecast_breakdown_adds_up(client: TestClient, settings: Settings) -> None:
+    from expense_tracker.web import queries
+
+    conn = db.connect(settings.db_path)
+    with conn:
+        b = _bank_row(conn, "2025-12-05", "NETFLIX", -1549)
+        _item(conn, b, "NETFLIX", -1549, "Entertainment", recurring=1)
+        b = _bank_row(conn, "2026-01-02", "MORTGAGE", -200000)
+        _item(conn, b, "MORTGAGE", -200000, "Housing", recurring=1)
+        b = _bank_row(conn, "2026-01-10", "KING SOOPERS", -30000)
+        _item(conn, b, "KING SOOPERS", -30000, "Food & Dining")
+    expected = queries.expected_recurring(conn, "2026-01")
+    rows = {
+        r["category"]: r
+        for r in queries.forecast_breakdown(conn, "2026-01", 0.5, expected, {"Income"})
+    }
+    assert rows["Housing"]["total"] == 200000  # recurring: no pace
+    assert rows["Food & Dining"]["pace"] == 30000  # half the month gone
+    assert rows["Entertainment"]["recurring_due"] == 1549
+
+    page = client.get("/").text  # today is 2026-01-20
+    assert 'id="forecast"' in page and "Forecast by category" in page

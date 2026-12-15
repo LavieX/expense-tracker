@@ -18,6 +18,7 @@
     {% for a in accounts %}<option {{ 'selected' if a == f.account }}>{{ a }}</option>{% endfor %}</select>
   <label class="small"><input type="checkbox" name="uncategorized" value="1" {{ 'checked' if f.uncategorized }}> needs category</label>
   <label class="small"><input type="checkbox" name="all" value="1" {{ 'checked' if f.include_inactive }}> include excluded</label>
+  <label class="small" title="Only rows not counted as spending: transfers, card payments, deposits, anything switched off"><input type="checkbox" name="excluded" value="1" {{ 'checked' if f.only_excluded }}> excluded only</label>
   <button>Filter</button>
   {% if f.subcategory %}<input type="hidden" name="subcategory" value="{{ f.subcategory }}"><span class="chip">{{ f.subcategory }} <a href="{{ request.url.remove_query_params(['subcategory', 'page']) }}" title="Clear subcategory" aria-label="Clear subcategory">×</a></span>{% endif %}
 </form>
