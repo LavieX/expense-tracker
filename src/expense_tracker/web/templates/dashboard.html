@@ -82,13 +82,13 @@
   {% if forecast_rows %}
   <div class="panel" id="forecast">
     <h2 style="margin-top:0">Forecast by category</h2>
-    <p class="small muted">Spent so far, plus recurring charges not yet posted, plus the rest of the month at the pace of everything else so far ({{ (progress*100)|round|int }}% of the month gone).</p>
+    <p class="small muted">Spent so far, plus recurring charges not yet posted, plus the rest of the month at the pace of everyday spending so far ({{ (progress*100)|round|int }}% of the month gone). One-off purchases over $250 count once and aren't expected to repeat.</p>
     <table>
       <thead><tr><th>Category</th><th class="num">So far</th><th class="num">Recurring due</th><th class="num">At this pace</th><th class="num">Forecast</th></tr></thead>
       <tbody>
       {% for r in forecast_rows %}<tr>
         <td><a href="/transactions?month={{ month }}&category={{ r.category|urlencode }}">{{ r.category }}</a></td>
-        <td class="num">{{ r.so_far|money0 }}</td>
+        <td class="num">{{ r.so_far|money0 }}{% if r.one_off %}<div class="small muted" title="One-off purchases over $250, counted once">{{ r.one_off|money0 }} one-off</div>{% endif %}</td>
         <td class="num">{{ r.recurring_due|money0 if r.recurring_due else '' }}</td>
         <td class="num">{{ r.pace|money0 if r.pace else '' }}</td>
         <td class="num"><strong>{{ r.total|money0 }}</strong></td>

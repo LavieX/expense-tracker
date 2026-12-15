@@ -529,8 +529,12 @@ def test_forecast_breakdown_adds_up(client: TestClient, settings: Settings) -> N
         _item(conn, b, "NETFLIX", -1549, "Entertainment", recurring=1)
         b = _bank_row(conn, "2026-01-02", "MORTGAGE", -200000)
         _item(conn, b, "MORTGAGE", -200000, "Housing", recurring=1)
-        b = _bank_row(conn, "2026-01-10", "KING SOOPERS", -30000)
-        _item(conn, b, "KING SOOPERS", -30000, "Food & Dining")
+        b = _bank_row(conn, "2026-01-10", "KING SOOPERS", -20000)
+        _item(conn, b, "KING SOOPERS", -20000, "Food & Dining")
+        b = _bank_row(conn, "2026-01-11", "WHOLE FOODS", -10000)
+        _item(conn, b, "WHOLE FOODS", -10000, "Food & Dining")
+        b = _bank_row(conn, "2026-01-12", "CHECK # 3040", -358601)
+        _item(conn, b, "CHECK # 3040", -358601, "Home & Garden")
     expected = queries.expected_recurring(conn, "2026-01")
     rows = {
         r["category"]: r
@@ -538,6 +542,8 @@ def test_forecast_breakdown_adds_up(client: TestClient, settings: Settings) -> N
     }
     assert rows["Housing"]["total"] == 200000  # recurring: no pace
     assert rows["Food & Dining"]["pace"] == 30000  # half the month gone
+    assert rows["Home & Garden"]["one_off"] == 358601  # big one-off: counted once
+    assert (rows["Home & Garden"]["pace"], rows["Home & Garden"]["total"]) == (0, 358601)
     assert rows["Entertainment"]["recurring_due"] == 1549
 
     page = client.get("/").text  # today is 2026-01-20

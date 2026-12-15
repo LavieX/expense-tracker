@@ -199,6 +199,10 @@ def expected_recurring(conn: sqlite3.Connection, month: str) -> list[ExpectedRec
     return sorted(expected, key=lambda e: -e.expected_cents)
 
 
+ONE_OFF_CENTS = 25000
+"""Non-recurring items bigger than this ($250) count once in the forecast, not at pace."""
+
+
 def forecast_breakdown(
     conn: sqlite3.Connection,
     month: str,
@@ -208,33 +212,36 @@ def forecast_breakdown(
 ) -> list[dict]:
     """Where the month's spending forecast comes from, per category.
 
-    For each category: ``so_far`` (spent this month), ``recurring_due``
-    (recurring charges expected but not yet posted, from *expected*) and
-    ``pace`` (the rest of the month's non-recurring spending if it continues
-    at the rate so far: ``non-recurring so far / progress - so far``).
-    ``total`` is the forecast. Sorted largest first; the sum of ``total``
-    is the dashboard's forecast.
+    For each category: ``so_far`` (spent this month), ``one_off`` (the part
+    of it from non-recurring items over :data:`ONE_OFF_CENTS`, which are
+    not expected to repeat), ``recurring_due`` (recurring charges expected
+    but not yet posted, from *expected*) and ``pace`` (the rest of the month
+    for the everyday spending: ``everyday so far / progress - everyday so
+    far``). ``total`` is the forecast. Sorted largest first; the sum of
+    ``total`` is the dashboard's forecast.
     """
     rows: dict[str, dict] = defaultdict(
-        lambda: {"so_far": 0, "recurring_so_far": 0, "recurring_due": 0, "pace": 0}
+        lambda: {"so_far": 0, "everyday": 0, "one_off": 0, "recurring_due": 0, "pace": 0}
     )
-    for category, recurring, spent in conn.execute(
-        f"SELECT li.category, li.is_recurring, -SUM(li.amount_cents) {ACTIVE_ITEMS} "
-        "AND substr(b.txn_date, 1, 7) = ? GROUP BY li.category, li.is_recurring",
-        (month,),
+    for category, kind, spent in conn.execute(
+        "SELECT li.category, CASE WHEN li.is_recurring = 1 THEN 'recurring' "
+        "WHEN -li.amount_cents > ? THEN 'one_off' ELSE 'everyday' END AS kind, "
+        f"-SUM(li.amount_cents) {ACTIVE_ITEMS} "
+        "AND substr(b.txn_date, 1, 7) = ? GROUP BY li.category, kind",
+        (ONE_OFF_CENTS, month),
     ):
         if category in non_spend:
             continue
         rows[category]["so_far"] += int(spent)
-        if recurring:
-            rows[category]["recurring_so_far"] += int(spent)
+        if kind in ("everyday", "one_off"):
+            rows[category][kind] += int(spent)
     for e in expected:
         if e.category not in non_spend:
             rows[e.category]["recurring_due"] += e.expected_cents
     out = []
     for category, r in rows.items():
-        other = r["so_far"] - r["recurring_so_far"]
-        r["pace"] = max(int(other / max(progress, 0.05)) - other, 0) if other > 0 else 0
+        everyday = r.pop("everyday")
+        r["pace"] = max(int(everyday / max(progress, 0.05)) - everyday, 0) if everyday > 0 else 0
         r["total"] = r["so_far"] + r["recurring_due"] + r["pace"]
         out.append({"category": category, **r})
     return sorted(out, key=lambda r: -r["total"])
