@@ -937,24 +937,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/reports/category/{category}", response_class=HTMLResponse)
-    def report_category(request: Request, conn: Conn, user: User, category: str, months: int = 12):
+    def report_category(
+        request: Request,
+        conn: Conn,
+        user: User,
+        category: str,
+        months: int = 12,
+        sub: str | None = None,
+    ):
         months = max(3, min(months, 60))
         end = today().strftime("%Y-%m")
         start = add_months(end, -(months - 1))
+        sub = sub or None
         labels, series = queries.monthly_category_series(conn, start, end)
-        values = series.get(category, [0] * len(labels))
-        budgets = queries.budgets_for(conn, start, end)
-        budget_line = [budgets.get((m, category)) for m in labels]
+        if sub is None:
+            values = series.get(category, [0] * len(labels))
+            budgets = queries.budgets_for(conn, start, end)
+            budget_line = [budgets.get((m, category)) for m in labels]
+        else:
+            # Budgets are per category, so there's no budget line for a subcategory.
+            values = queries.subcategory_series(conn, labels, category, sub)
+            budget_line = [None] * len(labels)
         return render(
             request,
             "report_category.html",
             category=category,
+            sub=sub,
             months=months,
             labels=labels,
             values=values,
             budget_line=budget_line,
             subcats=queries.spent_by_subcategory(conn, start, end, category),
-            merchants=queries.top_merchants(conn, start, end, category, limit=20),
+            merchants=queries.top_merchants(conn, start, end, category, limit=20, subcategory=sub),
             start=start,
             end=end,
         )

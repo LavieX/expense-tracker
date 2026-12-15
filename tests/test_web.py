@@ -548,3 +548,32 @@ def test_forecast_breakdown_adds_up(client: TestClient, settings: Settings) -> N
 
     page = client.get("/").text  # today is 2026-01-20
     assert 'id="forecast"' in page and "Forecast by category" in page
+
+
+def test_category_report_narrows_to_a_subcategory(client: TestClient, settings: Settings) -> None:
+    conn = db.connect(settings.db_path)
+    with conn:
+        for day, merchant, cents, sub in (
+            ("2025-12-05", "CHIPOTLE", -1500, "Fast Food"),
+            ("2025-12-06", "FRASCA", -12000, "Restaurant"),
+            ("2026-01-07", "FRASCA", -8000, "Restaurant"),
+            ("2026-01-08", "KING SOOPERS", -9000, "Groceries"),
+        ):
+            b = _bank_row(conn, day, merchant, cents)
+            conn.execute(
+                "INSERT INTO line_items (bank_txn_id, seq, merchant, description, amount_cents, "
+                "category, subcategory) VALUES (?, 0, ?, '', ?, 'Food & Dining', ?)",
+                (b, merchant, cents, sub),
+            )
+    whole = client.get("/reports/category/Food%20%26%20Dining?months=3").text
+    assert "?months=3&sub=Restaurant" in whole and "Month by month" in whole
+    assert "$170" in whole  # January, all of Food & Dining: 80 + 90
+
+    page = client.get("/reports/category/Food%20%26%20Dining?months=3&sub=Restaurant")
+    assert page.status_code == 200
+    text = page.text
+    assert "<title>Food &amp; Dining: Restaurant" in text
+    assert "Month by month" in text and "$120" in text and "$80" in text
+    assert "KING SOOPERS" not in text and "CHIPOTLE" not in text  # merchants narrowed
+    assert "category=Food%20%26%20Dining&amp;subcategory=Restaurant" in text
+    assert "All of Food &amp; Dining" in text

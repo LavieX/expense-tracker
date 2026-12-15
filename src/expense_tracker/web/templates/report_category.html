@@ -1,25 +1,40 @@
 {% extends "base.html" %}
-{% block title %}{{ category }}{% endblock %}
+{% set title = category ~ (': ' ~ sub if sub else '') %}
+{% set sub_q = ('&subcategory=' ~ (sub|urlencode)) if sub else '' %}
+{% block title %}{{ title }}{% endblock %}
 {% block head %}<script src="/static/chart.umd.min.js"></script>{% include "_chart_palette.html" %}{% endblock %}
 {% block content %}
-<h1>{{ category }}</h1>
+<h1>{% if sub %}<a href="?months={{ months }}">{{ category }}</a>: {{ sub }}{% else %}{{ category }}{% endif %}</h1>
 {% include "_report_tabs.html" %}
-<div class="filters">{% for n in (6, 12, 24, 36) %}<a class="btn {{ '' if n == months else 'secondary' }}" href="?months={{ n }}">{{ n }} months</a>{% endfor %}
-  <a href="/transactions?category={{ category|urlencode }}">All {{ category }} transactions →</a></div>
+<div class="filters">{% for n in (6, 12, 24, 36) %}<a class="btn {{ '' if n == months else 'secondary' }}" href="?months={{ n }}{{ ('&sub=' ~ (sub|urlencode)) if sub }}">{{ n }} months</a>{% endfor %}
+  <a href="/transactions?category={{ category|urlencode }}{{ sub_q }}">All {{ title }} transactions →</a></div>
 <div class="panel"><canvas id="cat" height="90"></canvas></div>
 <div class="grid two">
   <div class="panel">
-    <h2 style="margin-top:0">Top merchants ({{ start|month_label }} – {{ end|month_label }})</h2>
-    <table><thead><tr><th>Merchant</th><th class="num">Transactions</th><th class="num">Spent</th></tr></thead><tbody>
-    {% for m, total, n in merchants %}<tr><td><a href="/transactions?q={{ m|urlencode }}">{{ m }}</a></td><td class="num">{{ n }}</td><td class="num">{{ total|money0 }}</td></tr>{% endfor %}
+    <h2 style="margin-top:0">By subcategory</h2>
+    <table><tbody>
+    {% for s, total in subcats %}<tr class="{{ 'selected' if s == sub }}"><td>{% if s == sub %}<strong>{{ s }}</strong>{% else %}<a href="?months={{ months }}&sub={{ s|urlencode }}">{{ s }}</a>{% endif %}</td><td class="num">{{ total|money0 }}</td></tr>{% endfor %}
+    {% if sub %}<tr><td colspan="2"><a href="?months={{ months }}">All of {{ category }}</a></td></tr>{% endif %}
     </tbody></table>
   </div>
   <div class="panel">
-    <h2 style="margin-top:0">By subcategory</h2>
-    <table><tbody>
-    {% for sub, total in subcats %}<tr><td><a href="/transactions?category={{ category|urlencode }}&subcategory={{ sub|urlencode }}">{{ sub }}</a></td><td class="num">{{ total|money0 }}</td></tr>{% endfor %}
-    </tbody></table>
+    <h2 style="margin-top:0">Month by month</h2>
+    <table><thead><tr><th>Month</th><th class="num">Spent</th>{% if not sub %}<th class="num">Budget</th>{% endif %}</tr></thead><tbody>
+    {% for m in labels|reverse %}{% set i = labels.index(m) %}<tr>
+      <td><a href="/transactions?month={{ m }}&category={{ category|urlencode }}{{ sub_q }}">{{ m|month_label }}</a></td>
+      <td class="num">{{ values[i]|money0 }}</td>
+      {% if not sub %}<td class="num muted">{{ budget_line[i]|money0 if budget_line[i] is not none else '' }}</td>{% endif %}
+    </tr>{% endfor %}
+    </tbody>
+    <tfoot><tr><th>Average</th><th class="num">{{ ((values|sum) // (values|length))|money0 }}</th>{% if not sub %}<th></th>{% endif %}</tr></tfoot>
+    </table>
   </div>
+</div>
+<div class="panel">
+  <h2 style="margin-top:0">Top merchants{% if sub %} for {{ sub }}{% endif %} ({{ start|month_label }} – {{ end|month_label }})</h2>
+  <table><thead><tr><th>Merchant</th><th class="num">Transactions</th><th class="num">Spent</th></tr></thead><tbody>
+  {% for m, total, n in merchants %}<tr><td><a href="/transactions?q={{ m|urlencode }}">{{ m }}</a></td><td class="num">{{ n }}</td><td class="num">{{ total|money0 }}</td></tr>{% endfor %}
+  </tbody></table>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -29,8 +44,8 @@ new Chart(document.getElementById('cat'), {
   data: {
     labels: {{ labels|tojson }},
     datasets: [
-      { type: 'bar', label: 'Spent', data: {{ values|tojson }}.map(v => v / 100), backgroundColor: BUDGET_PALETTE[0] },
-      { type: 'line', label: 'Budget', data: {{ budget_line|tojson }}.map(v => v === null ? null : v / 100), borderColor: BUDGET_PALETTE[1], spanGaps: false, stepped: true, pointRadius: 0 }
+      { type: 'bar', label: {{ (sub or 'Spent')|tojson }}, data: {{ values|tojson }}.map(v => v / 100), backgroundColor: BUDGET_PALETTE[0] }{% if not sub %},
+      { type: 'line', label: 'Budget', data: {{ budget_line|tojson }}.map(v => v === null ? null : v / 100), borderColor: BUDGET_PALETTE[1], spanGaps: false, stepped: true, pointRadius: 0 }{% endif %}
     ]
   },
   options: {

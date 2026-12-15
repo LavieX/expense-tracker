@@ -87,17 +87,22 @@ def top_merchants(
     month_end: str,
     category: str | None = None,
     limit: int = 25,
+    subcategory: str | None = None,
 ) -> list[tuple[str, int, int]]:
     """Top merchants by net spend: ``(merchant, spent_cents, count)``.
 
     Uses the bank merchant (not the enriched split merchant) so Amazon/Target
-    splits roll up under their store.
+    splits roll up under their store. *subcategory* (with *category*; ``"(none)"``
+    for items without one) narrows it further.
     """
     params: list = [month_start, month_end]
     extra = ""
     if category:
         extra = " AND li.category = ?"
         params.append(category)
+    if category and subcategory is not None:
+        extra += " AND li.subcategory = ?"
+        params.append("" if subcategory == "(none)" else subcategory)
     params.append(limit)
     return [
         (merchant, int(total), int(n))
@@ -367,6 +372,21 @@ def list_line_items(conn: sqlite3.Connection, f: TxnFilter) -> tuple[list[sqlite
         [*params, f.per_page, (max(f.page, 1) - 1) * f.per_page],
     ).fetchall()
     return rows, int(total)
+
+
+def subcategory_series(
+    conn: sqlite3.Connection, months: list[str], category: str, subcategory: str
+) -> list[int]:
+    """Net spend of *category*/*subcategory* in each of *months* (``"(none)"`` = blank)."""
+    spent = dict(
+        conn.execute(
+            f"SELECT substr(b.txn_date, 1, 7) AS m, -SUM(li.amount_cents) {ACTIVE_ITEMS} "
+            "AND li.category = ? AND li.subcategory = ? "
+            "AND substr(b.txn_date, 1, 7) BETWEEN ? AND ? GROUP BY m",
+            (category, "" if subcategory == "(none)" else subcategory, months[0], months[-1]),
+        ).fetchall()
+    )
+    return [int(spent.get(m, 0)) for m in months]
 
 
 def monthly_category_series(
