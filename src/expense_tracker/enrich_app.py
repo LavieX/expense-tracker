@@ -65,7 +65,10 @@ def candidates(conn: sqlite3.Connection, since: date, until: date) -> list[dict]
     """Active, posted bank rows in ``[since, until]`` that enrichment can match.
 
     Pending card authorizations are left out (their amount can still change).
-    Rows categorized as transfers are left out, as the CSV pipeline did.
+    Rows categorized as transfers are left out, as the CSV pipeline did, unless
+    only the AI called them transfers: it labels any Venmo bank charge a
+    transfer, since the bank row doesn't name who was paid, and enrichment is
+    what finds that out.
 
     Args:
         conn: Open connection.
@@ -89,7 +92,8 @@ def candidates(conn: sqlite3.Connection, since: date, until: date) -> list[dict]
         "AND NOT EXISTS (SELECT 1 FROM plaid_transactions p WHERE p.bank_txn_id = b.id "
         "  AND p.pending = 1 AND p.removed = 0) "
         "AND NOT EXISTS (SELECT 1 FROM line_items li WHERE li.bank_txn_id = b.id "
-        "  AND li.category = 'Miscellaneous' AND li.subcategory = 'Transfers') "
+        "  AND li.category = 'Miscellaneous' AND li.subcategory = 'Transfers' "
+        "  AND li.categorized_by != 'llm') "
         "ORDER BY b.txn_date, b.id",
         (since.isoformat(), until.isoformat()),
     ).fetchall()

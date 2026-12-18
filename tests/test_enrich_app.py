@@ -260,3 +260,20 @@ def test_unpriced_cache_is_not_applied(setup) -> None:
     groups, warnings = enrich_app.collect_groups(cands, cache_dir)
     assert not any(g["bank_txn_id"] == target["id"] for g in groups)
     assert any("prices are missing" in w for w in warnings)
+
+
+@pytest.mark.parametrize(("by", "included"), [("llm", True), ("rule", False), ("user", False)])
+def test_only_ai_guessed_transfers_are_enriched(setup, by: str, included: bool) -> None:
+    client, conn, _ = setup
+    url = "/api/enrich/candidates?since=2026-11-01"
+    chipotle = next(
+        c for c in client.get(url, headers=HEADERS).json()["candidates"] if c["retailer"] == ""
+    )
+    conn.execute(
+        "UPDATE line_items SET category = 'Miscellaneous', subcategory = 'Transfers', "
+        "categorized_by = ? WHERE bank_txn_id = ?",
+        (by, chipotle["id"]),
+    )
+    conn.commit()
+    ids = {c["id"] for c in client.get(url, headers=HEADERS).json()["candidates"]}
+    assert (chipotle["id"] in ids) is included
